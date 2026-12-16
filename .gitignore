@@ -1,0 +1,5 @@
+seed-data.json
+_verify.txt
+*.log
+.DS_Store
+Thumbs.db

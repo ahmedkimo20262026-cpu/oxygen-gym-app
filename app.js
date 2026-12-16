@@ -1,0 +1,2731 @@
+/* =========================================================
+   نظام إدارة الجيم  -  Gym Management System
+   ========================================================= */
+'use strict';
+
+const STORE_KEY = 'gym_db_v1';
+const SESSION_KEY = 'gym_session_v1';
+
+const MODULES = [
+  { id:'dashboard',    label:'لوحة التحكم',          ico:'📊', group:'عام'   },
+  { id:'notifications',label:'الإشعارات والتنبيهات', ico:'📣', group:'عام'   },
+  { id:'members',      label:'الأعضاء',              ico:'👥', group:'الإدارة' },
+  { id:'subscriptions',label:'الاشتراكات',           ico:'🎫', group:'الإدارة' },
+  { id:'attendance',   label:'الحضور',               ico:'✅', group:'الإدارة' },
+  { id:'coaches',      label:'المدربون والأقسام',    ico:'🏋️', group:'الإدارة' },
+  { id:'payments',     label:'المدفوعات',            ico:'💳', group:'المالي' },
+  { id:'expenses',     label:'المصروفات',            ico:'🧾', group:'المالي' },
+  { id:'reports',      label:'التقارير',             ico:'📈', group:'المالي' },
+  { id:'users',        label:'المستخدمون والصلاحيات',ico:'🔐', group:'النظام' },
+  { id:'settings',     label:'الإعدادات',            ico:'⚙️', group:'النظام' }
+];
+
+const PERMS = ['view','add','edit','delete'];
+const PERM_LABEL = { view:'عرض', add:'إضافة', edit:'تعديل', delete:'حذف' };
+
+/* وحدات حساب العضو (بوابة العميل) */
+const MEMBER_MODULES = [
+  { id:'portal',        label:'حسابي',        ico:'🏠', group:'حسابي' },
+  { id:'portalNotif',   label:'إشعاراتي',     ico:'🔔', group:'حسابي' },
+  { id:'portalCard',    label:'كارت العضوية', ico:'🎫', group:'حسابي' },
+  { id:'portalProfile', label:'إعداداتي',     ico:'⚙️', group:'حسابي' }
+];
+const MEMBER_MODULE_IDS = MEMBER_MODULES.map(m => m.id);
+
+const DEFAULT_ROLES = {
+  admin: { label:'مدير النظام', locked:true, perms:null },
+  manager: { label:'مدير عام / محاسب', locked:false, perms:{
+    dashboard:'vaed', notifications:'vaed', members:'vaed', subscriptions:'vaed', payments:'vaed',
+    attendance:'vae', expenses:'vaed', coaches:'vae', reports:'vaed',
+    users:'v', settings:'vaed' }},
+  cashier: { label:'أمين الصندوق', locked:false, perms:{
+    dashboard:'v', notifications:'vae', members:'vae', subscriptions:'vae', payments:'vae', attendance:'va',
+    expenses:'va', coaches:'v', reports:'v', users:'', settings:'' }},
+  trainer: { label:'مدرب', locked:false, perms:{
+    dashboard:'v', notifications:'vae', members:'v', subscriptions:'v', payments:'', attendance:'vae',
+    expenses:'', coaches:'v', reports:'', users:'', settings:'' }},
+  reception: { label:'استقبال', locked:false, perms:{
+    dashboard:'v', notifications:'vaed', members:'vaed', subscriptions:'vae', payments:'va', attendance:'vae',
+    expenses:'', coaches:'v', reports:'', users:'', settings:'' }}
+};
+
+const DEFAULT_SETTINGS = { gymName:'أوكسجين جيم', phone:'', address:'', currency:'ج.م',
+                sessionMonths:3, expirySoonDays:15, seasonYear:2026, passDays:90, passNotifyDays:5 };
+
+const DEFAULT_USERS = [
+  { id:1, username:'admin',     pass:'admin123',     name:'مدير النظام', role:'admin',     active:true },
+  { id:2, username:'manager',   pass:'manager123',   name:'المدير العام', role:'manager',   active:true },
+  { id:3, username:'cashier',   pass:'cashier123',   name:'أمين الصندوق', role:'cashier',   active:true },
+  { id:4, username:'trainer',   pass:'trainer123',   name:'المدرب',       role:'trainer',   active:true },
+  { id:5, username:'reception', pass:'reception123', name:'الاستقبال',    role:'reception', active:true }
+];
+
+const MONTH_LABEL = { 10:'أكتوبر', 11:'نوفمبر', 12:'ديسمبر' };
+const PAY_METHODS = [
+  { key:'cash',     label:'كاش',          color:'#22c55e' },
+  { key:'visa',     label:'فيزا',         color:'#3b82f6' },
+  { key:'instapay', label:'انستا باي',    color:'#a855f7' },
+  { key:'vodafone', label:'فودافون كاش',  color:'#f59e0b' }
+];
+
+/* ---------------------------------------------------------
+   Helpers
+--------------------------------------------------------- */
+const $  = (s, r) => (r || document).querySelector(s);
+const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+  ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const fmt = n => (n == null || isNaN(n)) ? '0' : Math.round(Number(n)).toLocaleString('en-US');
+const money = n => fmt(n) + ' ' + (DB ? DB.settings.currency : 'ج.م');
+const pad = n => String(n).padStart(2,'0');
+const isoDate = d => d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate());
+const todayISO = () => isoDate(new Date());
+const fmtDate = iso => iso ? String(iso).split('-').reverse().join('/') : '—';
+const daysBetween = (a, b) => Math.round((new Date(b+'T00:00:00') - new Date(a+'T00:00:00')) / 86400000);
+const uid = () => Date.now() + Math.floor(Math.random()*100000);
+
+function addMonths(iso, m){
+  const d = new Date(iso + 'T00:00:00');
+  if (isNaN(d)) return null;
+  const day = d.getDate();
+  d.setDate(1);
+  d.setMonth(d.getMonth() + m);
+  const last = new Date(d.getFullYear(), d.getMonth()+1, 0).getDate();
+  d.setDate(Math.min(day, last));
+  return isoDate(d);
+}
+function normName(s){ return String(s||'').trim().replace(/\s+/g,' '); }
+function normPhone(s){ return String(s||'').replace(/[^\d]/g,''); }
+/* مقارنة التليفون بغض النظر عن الصفر الأول (الشيت يخزن بدون صفر) */
+function canonPhone(s){ return normPhone(s).replace(/^0+/, ''); }
+
+/* ---------------------------------------------------------
+   Database
+--------------------------------------------------------- */
+let DB = null;
+let USER = null;
+let PAGE = 'dashboard';
+const UI = { memberQuery:'', memberStatus:'all', memberType:'all',
+             txMonth:'all', txQuery:'', exMonth:'all', payMonth:'all',
+             reportMonth:'10', attQuery:'' };
+
+function defaultDB(){
+  const roles = JSON.parse(JSON.stringify(DEFAULT_ROLES));
+  return {
+    settings: Object.assign({}, DEFAULT_SETTINGS),
+    users: JSON.parse(JSON.stringify(DEFAULT_USERS)),
+    roles: roles,
+    accounts: [],
+    notifications: [
+      { id:1, title:'مرحبًا بك في نظام إدارة الجيم', body:'من شاشة الإشعارات يمكنك إرسال تنبيهات للأعضاء عبر واتساب أو الإيميل.', to:'all', at:new Date().toISOString(), seen:true },
+      { id:2, title:'تنبيه قرب انتهاء الاشتراك', body:'ستظهر هنا تلقائيًا كل الإشعارات الجديدة الخاصة بالأعضاء (انتهاء الاشتراك، تجديد الحصص، اقتراب صلاحية الكارت).', to:'all', at:new Date().toISOString(), seen:true }
+    ],
+    transactions: (window.SEED ? SEED.transactions : []).map(o => Object.assign({}, o)),
+    expenses:     (window.SEED ? SEED.expenses     : []).map(o => Object.assign({}, o)),
+    attendance: [],
+    payments: [],
+    seq: { tx:0, ex:0, att:0, pay:0, user:6 }
+  };
+}
+
+function migrateDB(db){
+  db.settings = Object.assign({}, DEFAULT_SETTINGS, db.settings || {});
+  if (!Array.isArray(db.accounts)) db.accounts = [];
+  if (!Array.isArray(db.notifications)) db.notifications = [];
+  if (!db.seq) db.seq = { tx:0, ex:0, att:0, pay:0, user:6 };
+  return db;
+}
+function loadDB(){
+  try{
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw){
+      const db = JSON.parse(raw);
+      if (db && db.users && db.transactions) return migrateDB(db);
+    }
+  }catch(e){ console.warn('loadDB', e); }
+  const db = defaultDB();
+  try{ localStorage.setItem(STORE_KEY, JSON.stringify(db)); }catch(e){}
+  return db;
+}
+function saveDB(){
+  try{ localStorage.setItem(STORE_KEY, JSON.stringify(db0())); }
+  catch(e){ toast('تعذّر حفظ البيانات', 'err'); }
+}
+function db0(){ return DB; }
+function resetDB(){
+  DB = defaultDB(); saveDB();
+}
+
+/* ---------------------------------------------------------
+   Permissions
+--------------------------------------------------------- */
+function roleRec(roleId){ return DB.roles[roleId] || null; }
+const ACTION_CODE = { view:'v', add:'a', edit:'e', delete:'d' };
+function codeOf(action){ return ACTION_CODE[action] || action; }
+function can(moduleId, action){
+  if (!USER) return false;
+  if (isMember()) return MEMBER_MODULE_IDS.indexOf(moduleId) >= 0;
+  const r = roleRec(USER.role);
+  if (!r) return false;
+  if (r.locked) return true;
+  const s = (r.perms && r.perms[moduleId]) || '';
+  return s.indexOf(codeOf(action)) >= 0;
+}
+function permStr(moduleId){
+  const r = roleRec(USER.role);
+  if (!r) return '';
+  if (r.locked) return 'vaed';
+  return (r.perms && r.perms[moduleId]) || '';
+}
+function canAny(){ return modulesForUser().some(m => can(m.id,'view')); }
+
+/* ---------------------------------------------------------
+   Derived data : members
+--------------------------------------------------------- */
+function sessionMonths(){ return Number(DB.settings.sessionMonths) || 3; }
+
+function txEnd(t){
+  if (t.endDate) return t.endDate;
+  if (t.sessions > 0 && t.date) return addMonths(t.date, sessionMonths());
+  return null;
+}
+function statusOf(end, date){
+  if (!end) return 'oneoff';
+  const d = daysBetween(todayISO(), end);
+  if (d < 0) return 'expired';
+  if (d <= Number(DB.settings.expirySoonDays)) return 'soon';
+  return 'active';
+}
+const STATUS_META = {
+  active:{ label:'نشط',      cls:'b-ok'   },
+  soon:  { label:'قارب الانتهاء', cls:'b-warn' },
+  expired:{label:'منتهي',    cls:'b-bad'  },
+  oneoff:{ label:'اشتراك لمرة واحدة', cls:'b-mut' }
+};
+
+function memberKey(t){
+  return normName(t.name).toLowerCase() + '|' + normPhone(t.phone);
+}
+
+function buildMembers(){
+  const map = new Map();
+  for (const t of DB.transactions){
+    if (!t || !t.name) continue;
+    const k = memberKey(t);
+    let m = map.get(k);
+    if (!m){
+      m = { key:k, name:normName(t.name), phone:normPhone(t.phone), memberNo:'',
+            total:0, paid:0, due:0, txCount:0, joinDate:null, lastDate:null,
+            endDate:null, types:new Set(), packages:[], discount:new Set(),
+            coaches:new Set(), months:new Set(), sessions:0 };
+      map.set(k, m);
+    }
+    const amt = Number(t.amount) || 0;
+    const paid = (Number(t.cash)||0) + (Number(t.visa)||0) + (Number(t.instapay)||0) + (Number(t.vodafone)||0);
+    m.total += amt; m.paid += paid; m.due += Number(t.remaining)||0;
+    m.txCount++;
+    if (!m.memberNo && t.memberId) m.memberNo = String(t.memberId).trim();
+    if (t.date){
+      if (!m.joinDate || t.date < m.joinDate) m.joinDate = t.date;
+      if (!m.lastDate  || t.date > m.lastDate)  m.lastDate  = t.date;
+    }
+    const e = txEnd(t);
+    if (e && (!m.endDate || e > m.endDate)) m.endDate = e;
+    if (t.type) m.types.add(t.type);
+    if (t.duration) m.packages.push(t.duration);
+    if (t.discount) m.discount.add(t.discount);
+    [t.doneCoach, t.withCoach, t.rotation].forEach(c => { if (c) m.coaches.add(c); });
+    if (t.month) m.months.add(t.month);
+    m.sessions += Number(t.sessions)||0;
+  }
+  const out = Array.from(map.values());
+  out.forEach(m => {
+    m.types = Array.from(m.types);
+    m.packages = Array.from(new Set(m.packages));
+    m.discount = Array.from(m.discount);
+    m.coaches = Array.from(m.coaches);
+    m.months = Array.from(m.months).sort();
+    m.status = statusOf(m.endDate, m.lastDate);
+    m.due = Math.round(m.due);
+    m.total = Math.round(m.total);
+    m.paid = Math.round(m.paid);
+  });
+  out.sort((a,b) => (b.lastDate||'').localeCompare(a.lastDate||''));
+  return out;
+}
+
+function membersIndex(){
+  const idx = new Map();
+  buildMembers().forEach(m => idx.set(m.key, m));
+  return idx;
+}
+
+/* ---------------------------------------------------------
+   Toast / Modal
+--------------------------------------------------------- */
+function toast(msg, type){
+  const box = $('#toasts');
+  const el = document.createElement('div');
+  el.className = 'toast' + (type ? ' ' + type : '');
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transition = '.3s'; }, 2600);
+  setTimeout(() => el.remove(), 3000);
+}
+
+let modalSubmit = null;
+let modalCleanup = null;
+function openModal(title, bodyHTML, footHTML, onSubmit){
+  $('#modalTitle').textContent = title;
+  $('#modalBody').innerHTML = bodyHTML;
+  $('#modalFoot').innerHTML = footHTML || '';
+  $('#modalWrap').classList.remove('hidden');
+  modalSubmit = onSubmit || null;
+  if (onSubmit){
+    const f = $('#modalForm');
+    if (f) f.addEventListener('submit', e => { e.preventDefault(); onSubmit(new FormData(f), f); });
+  }
+}
+function closeModal(){
+  $('#modalWrap').classList.add('hidden');
+  $('#modalBody').innerHTML = '';
+  $('#modalFoot').innerHTML = '';
+  modalSubmit = null;
+  if (modalCleanup){ try{ modalCleanup(); }catch(e){} modalCleanup = null; }
+}
+
+/* ---------------------------------------------------------
+   Charts
+--------------------------------------------------------- */
+function barChart(items, color){
+  const max = Math.max.apply(null, items.map(i => Number(i.value)||0).concat([1]));
+  return '<div class="chart-bars">' + items.map(i => {
+    const v = Number(i.value)||0;
+    const h = Math.max(4, Math.round(v / max * 100));
+    const c = color || i.color || 'linear-gradient(180deg,var(--acc),#ff5a00)';
+    return '<div class="cb"><div class="cb-val">' + fmt(v) + '</div>' +
+           '<div class="cb-track"><div class="cb-bar" style="height:' + h + '%;background:' + c + '"></div></div>' +
+           '<div class="cb-lb">' + esc(i.label) + '</div></div>';
+  }).join('') + '</div>';
+}
+
+function donut(segs, centerLabel, centerValue){
+  const total = segs.reduce((a,b) => a + (Number(b.value)||0), 0);
+  let acc = 0;
+  const parts = segs.map(s => {
+    const from = acc;
+    const pct = total ? (Number(s.value)||0) / total * 100 : 0;
+    acc += pct;
+    return s.color + ' ' + from.toFixed(2) + '% ' + acc.toFixed(2) + '%';
+  }).join(',');
+  const legend = '<div class="legend">' + segs.map(s =>
+    '<div class="lg"><span class="sw" style="background:' + s.color + '"></span>' +
+    '<span>' + esc(s.label) + '</span><span class="lv">' + fmt(s.value) + '</span></div>').join('') +
+    '</div>';
+  return '<div class="donut-wrap"><div class="donut" style="background:conic-gradient(' + (parts || '#243149 0 100%') + ')">' +
+         '<div class="donut-center"><div>' + esc(centerLabel||'') + '<b>' + fmt(centerValue||total) + '</b></div></div></div>' + legend + '</div>';
+}
+
+/* ---------------------------------------------------------
+   Auth
+--------------------------------------------------------- */
+function renderDemoAccounts(){
+  $('#demoList').innerHTML = DEFAULT_USERS.map(u =>
+    '<div class="demo-row" data-u="' + u.username + '" data-p="' + u.pass + '">' +
+      '<span>' + esc(u.name) + ' <b>· ' + esc(DEFAULT_ROLES[u.role].label) + '</b></span>' +
+      '<span class="cred">' + u.username + ' / ' + u.pass + '</span>' +
+    '</div>').join('') +
+    '<div class="demo-row member-hint">' +
+      '<span>👤 حساب عضو: <b>رقم التليفون + كلمة المرور</b> (تُنشأ من شاشة الأعضاء)</span>' +
+      '<span class="cred">01xxxxxxxxx / 1234</span>' +
+    '</div>';
+}
+
+/* --- حسابات الأعضاء --- */
+function memberAccounts(){ return DB.accounts || (DB.accounts = []); }
+function findAccountByPhone(phone){
+  const p = canonPhone(phone);
+  if (!p) return null;
+  return memberAccounts().find(a => canonPhone(a.phone) === p);
+}
+function createAccountFor(member, pass){
+  const p = canonPhone(member.phone);
+  if (!p) return { ok:false, msg:'لا يوجد رقم تليفون لهذا العضو' };
+  let acc = findAccountByPhone(p);
+  const pwd = String(pass || '1234');
+  if (pwd.length < 4) return { ok:false, msg:'كلمة المرور 4 أرقام على الأقل' };
+  if (acc){
+    acc.pass = pwd; acc.active = true;
+    acc.memberId = member.memberId; acc.name = member.name;
+  } else {
+    acc = { id: uid(), phone:p, pass:pwd, name:member.name, memberId:member.memberId, active:true,
+            createdAt:new Date().toISOString() };
+    memberAccounts().push(acc);
+  }
+  saveDB();
+  return { ok:true, acc:acc };
+}
+function deleteAccount(phone){
+  DB.accounts = memberAccounts().filter(a => canonPhone(a.phone) !== canonPhone(phone));
+  saveDB();
+}
+
+function doLogin(username, pass){
+  const u = DB.users.find(x => x.username.toLowerCase() === String(username).trim().toLowerCase());
+  if (u && u.pass === pass){
+    if (!u.active){ $('#loginError').textContent = 'هذا الحساب موقوف، راجع مدير النظام'; $('#loginError').classList.remove('hidden'); return false; }
+    $('#loginError').textContent = 'اسم المستخدم أو كلمة المرور غير صحيحة';
+    $('#loginError').classList.add('hidden');
+    USER = u;
+    try{ localStorage.setItem(SESSION_KEY, u.username); }catch(e){}
+    enterApp();
+    return true;
+  }
+  // محاولة الدخول كعضو (رقم التليفون)
+  const acc = findAccountByPhone(username);
+  if (acc && acc.pass === String(pass)){
+    if (!acc.active){ $('#loginError').textContent = 'حساب هذا العضو موقوف'; $('#loginError').classList.remove('hidden'); return false; }
+    $('#loginError').classList.add('hidden');
+    USER = { kind:'member', username:normPhone(acc.phone), name:acc.name || 'عضو',
+             phone:normPhone(acc.phone), memberId:acc.memberId || '', role:'member' };
+    try{ localStorage.setItem(SESSION_KEY, 'member:' + normPhone(acc.phone)); }catch(e){}
+    enterApp();
+    return true;
+  }
+  $('#loginError').textContent = 'اسم المستخدم أو كلمة المرور غير صحيحة';
+  $('#loginError').classList.remove('hidden');
+  return false;
+}
+
+function logout(){
+  USER = null;
+  try{ localStorage.removeItem(SESSION_KEY); }catch(e){}
+  $('#appScreen').classList.add('hidden');
+  $('#loginScreen').classList.remove('hidden');
+  $('#password').value = '';
+}
+
+function isMember(){ return !!(USER && USER.kind === 'member'); }
+
+function enterApp(){
+  $('#loginScreen').classList.add('hidden');
+  $('#appScreen').classList.remove('hidden');
+  $('#gymName').textContent = DB.settings.gymName;
+  $('#uName').textContent = USER.name;
+  $('#uRole').textContent = isMember() ? 'عضو' : ((roleRec(USER.role)||{}).label || '');
+  $('#uAvatar').textContent = (USER.name||'?').trim().charAt(0);
+  if (!can(PAGE,'view')){
+    const first = modulesForUser().find(m => can(m.id,'view'));
+    PAGE = first ? first.id : 'dashboard';
+  }
+  renderNav();
+  render();
+}
+
+function modulesForUser(){
+  if (isMember()) return MEMBER_MODULES;
+  return MODULES;
+}
+
+function renderNav(){
+  const groups = [];
+  modulesForUser().forEach(m => {
+    if (!can(m.id,'view')) return;
+    let g = groups.find(x => x.name === m.group);
+    if (!g){ g = { name:m.group, items:[] }; groups.push(g); }
+    g.items.push(m);
+  });
+  let html = '';
+  groups.forEach(g => {
+    html += '<div class="nav-group">' + esc(g.name) + '</div>';
+    g.items.forEach(m => {
+      let badge = '';
+      if (m.id === 'members'){
+        const n = buildMembers().filter(x => x.status === 'soon').length;
+        if (n) badge = '<span class="badge">' + n + '</span>';
+      }
+      if (m.id === 'portalNotif'){
+        const n = memberNotifs().filter(x => x.unread).length;
+        if (n) badge = '<span class="badge">' + n + '</span>';
+      }
+      html += '<div class="nav-item' + (PAGE === m.id ? ' active' : '') + '" data-page="' + m.id + '">' +
+              '<span class="ico">' + m.ico + '</span><span>' + esc(m.label) + '</span>' + badge + '</div>';
+    });
+  });
+  $('#nav').innerHTML = html;
+}
+
+function go(page){
+  if (!can(page,'view')) { toast('ليس لديك صلاحية لعرض هذا القسم', 'err'); return; }
+  PAGE = page;
+  renderNav();
+  render();
+  $('#sidebar').classList.remove('open');
+  window.scrollTo({ top:0 });
+}
+
+function render(){
+  const mods = modulesForUser();
+  const m = mods.find(x => x.id === PAGE);
+  $('#pageTitle').textContent = m ? m.label : '';
+  const view = $('#view');
+  if (!can(PAGE,'view')){
+    view.innerHTML = deniedHTML();
+    return;
+  }
+  const fn = PAGES[PAGE];
+  view.innerHTML = fn ? fn() : '';
+  if (AFTER[PAGE]) AFTER[PAGE]();
+  updateNotifDot();
+}
+
+function deniedHTML(){
+  return '<div class="access-denied"><div class="ad-ico">🔒</div>' +
+    '<h3>ليس لديك صلاحية الدخول لهذا القسم</h3>' +
+    '<p class="mut">تواصل مع مدير النظام لمنحك الصلاحية من شاشة «المستخدمون والصلاحيات».</p></div>';
+}
+
+function updateNotifDot(){
+  const dot = $('#notifDot');
+  if (!dot) return;
+  if (isMember()){
+    const n = memberNotifs().filter(x => x.unread).length;
+    dot.classList.toggle('on', n > 0);
+    return;
+  }
+  const n = buildMembers().filter(m => m.status === 'soon').length;
+  dot.classList.toggle('on', n > 0);
+}
+
+/* =========================================================
+   Shared helpers for pages
+========================================================= */
+const PAGES = {};
+const AFTER = {};
+
+function sum(arr, f){ return arr.reduce((a, b) => a + (Number(f(b)) || 0), 0); }
+function txPaid(t){ return (Number(t.cash)||0) + (Number(t.visa)||0) + (Number(t.instapay)||0) + (Number(t.vodafone)||0); }
+function monthTx(m){ return DB.transactions.filter(t => !m || String(t.month) === String(m)); }
+function monthEx(m){ return DB.expenses.filter(e => !m || String(e.month) === String(m)); }
+function exTotal(e){ return (Number(e.cash)||0)+(Number(e.visa)||0)+(Number(e.instapay)||0)+(Number(e.vodafone)||0)+(Number(e.advance)||0)+(Number(e.salaries)||0)+(Number(e.paidFromRemaining)||0); }
+function salesTotal(list){ return sum(list, t => Number(t.amount)||0); }
+function expensesTotal(list){ return sum(list, exTotal); }
+function methodTotals(list){
+  return PAY_METHODS.map(p => ({ label:p.label, color:p.color, value: sum(list, t => Number(t[p.key])||0) }));
+}
+function monthOptions(sel, withAll){
+  let h = withAll ? '<option value="all">كل الشهور</option>' : '';
+  [10,11,12].forEach(m => { h += '<option value="' + m + '"' + (String(sel) === String(m) ? ' selected' : '') + '>' + MONTH_LABEL[m] + ' ' + DB.settings.seasonYear + '</option>'; });
+  return h;
+}
+function typeBadge(t){
+  const map = { BODYBUILDING:'b-acc', FITNESS:'b-blue', CONDITIONING:'b-purple' };
+  return '<span class="badge ' + (map[t] || 'b-mut') + '">' + esc(t || 'غير محدد') + '</span>';
+}
+function noRow(cols){ return '<tr><td colspan="' + cols + '" class="empty"><div class="e-ico">📭</div>لا توجد بيانات</td></tr>'; }
+function deniedBtn(){ return ''; }
+
+/* =========================================================
+   لوحة التحكم
+========================================================= */
+PAGES.dashboard = function(){
+  const ms = buildMembers();
+  const active = ms.filter(m => m.status === 'active').length;
+  const soon   = ms.filter(m => m.status === 'soon').length;
+  const expired= ms.filter(m => m.status === 'expired').length;
+  const txs = DB.transactions, exps = DB.expenses;
+
+  const salesByMonth = [10,11,12].map(m => ({ label:MONTH_LABEL[m], value: salesTotal(monthTx(m)) }));
+  const expByMonth   = [10,11,12].map(m => ({ label:MONTH_LABEL[m], value: expensesTotal(monthEx(m)) }));
+  const totalSales = sum(txs, t => Number(t.amount)||0);
+  const totalExp   = expensesTotal(exps);
+  const methods    = methodTotals(txs);
+  const due = sum(txs, t => Number(t.remaining)||0);
+
+  const kpi = (cls, ico, lb, vl, sub) =>
+    '<div class="kpi ' + cls + '"><span class="k-ico">' + ico + '</span>' +
+    '<div class="k-lb">' + lb + '</div><div class="k-vl mono">' + vl + '</div>' +
+    (sub ? '<div class="k-sub">' + sub + '</div>' : '') + '</div>';
+
+  const soonList = ms.filter(m => m.status === 'soon')
+    .sort((a,b) => (a.endDate||'').localeCompare(b.endDate||'')).slice(0, 7);
+
+  const latest = DB.transactions.slice().sort((a,b) => (b.date||'').localeCompare(a.date||'')).slice(0, 8);
+
+  return `
+  <div class="kpis">
+    ${kpi('', '👥', 'إجمالي الأعضاء', fmt(ms.length), fmt(active) + ' نشط · ' + fmt(expired) + ' منتهي')}
+    ${kpi('k-yellow', '⏳', 'قاربون على الانتهاء', fmt(soon), 'خلال ' + DB.settings.expirySoonDays + ' يوم')}
+    ${kpi('k-green', '💰', 'إجمالي المبيعات', fmt(totalSales), 'لجميع الشهور')}
+    ${kpi('k-red', '🧾', 'إجمالي المصروفات', fmt(totalExp), 'لجميع الشهور')}
+    ${kpi('k-blue', '📈', 'صافي الربح', fmt(totalSales - totalExp), 'المبيعات − المصروفات')}
+    ${kpi('k-purple', '⏰', 'المتبقيات على العملاء', fmt(due), 'لم يتم تحصيلها')}
+  </div>
+
+  <div class="grid2">
+    <div class="panel">
+      <div class="panel-head"><h3>📊 المبيعات الشهرية</h3><span class="badge b-acc">${DB.settings.currency}</span></div>
+      <div class="panel-body">${barChart(salesByMonth)}</div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h3>🧾 المصروفات الشهرية</h3></div>
+      <div class="panel-body">${barChart(expByMonth, 'linear-gradient(180deg,#ef4444,#b91c1c)')}</div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="panel">
+      <div class="panel-head"><h3>💳 توزيع طرق الدفع</h3></div>
+      <div class="panel-body">${donut(methods, 'الإجمالي', sum(methods, m => m.value))}</div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h3>⏳ اشتراكات قاربت على الانتهاء</h3>
+        <button class="btn btn-sm" data-go="members">عرض الكل</button></div>
+      <div class="panel-body" style="padding:0">
+        ${soonList.length ? soonList.map(m => `
+          <div class="list-row">
+            <div class="avatar" style="width:34px;height:34px;font-size:14px">${esc((m.name||'?').charAt(0))}</div>
+            <div class="lr-main">
+              <div class="lr-title">${esc(m.name)}</div>
+              <div class="lr-sub">${esc(m.phone || 'بدون تليفون')} · ${fmtDate(m.endDate)}</div>
+            </div>
+            <span class="badge b-warn">${daysBetween(todayISO(), m.endDate)} يوم</span>
+          </div>`).join('')
+          : '<div class="empty"><div class="e-ico">🎉</div>لا توجد اشتراكات قاربة على الانتهاء</div>'}
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h3>🆕 آخر عمليات الاشتراك</h3>
+      <button class="btn btn-sm" data-go="subscriptions">عرض الكل</button></div>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>التاريخ</th><th>العضو</th><th>الباقة</th><th>النوع</th>
+          <th class="num">المبلغ</th><th class="num">مدفوع</th><th class="num">متبقي</th><th>الشهر</th></tr></thead>
+        <tbody>
+        ${latest.map(t => `<tr>
+          <td class="nowrap">${fmtDate(t.date)}</td>
+          <td><b>${esc(t.name)}</b><div class="small mut">${esc(t.phone||'')}</div></td>
+          <td>${esc(t.duration||'—')}</td>
+          <td>${typeBadge(t.type)}</td>
+          <td class="num">${fmt(t.amount)}</td>
+          <td class="num" style="color:#7ef0a8">${fmt(txPaid(t))}</td>
+          <td class="num" style="color:#ff9d9d">${fmt(t.remaining)}</td>
+          <td><span class="badge b-mut">${MONTH_LABEL[t.month]||'—'}</span></td>
+        </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+};
+
+/* =========================================================
+   الأعضاء
+========================================================= */
+PAGES.members = function(){
+  const all = buildMembers();
+  const q = UI.memberQuery.trim().toLowerCase();
+  let list = all.filter(m => {
+    if (UI.memberStatus !== 'all' && m.status !== UI.memberStatus) return false;
+    if (UI.memberType !== 'all' && m.types.indexOf(UI.memberType) < 0) return false;
+    if (q){
+      const hay = (m.name + ' ' + m.phone + ' ' + m.memberNo).toLowerCase();
+      if (hay.indexOf(q) < 0) return false;
+    }
+    return true;
+  });
+
+  const canAdd = can('members','add');
+  const canEd  = can('members','edit');
+  const canDel = can('members','delete');
+
+  return `
+  <div class="notice">
+    💾 تم تحميل <b>${fmt(all.length)}</b> عضو من ملف الإكسل المرفق
+    (<b>Gym_October_Sales_Final</b>) ليشمل شهري أكتوبر ونوفمبر وديسمبر.
+    يمكنك إضافة أعضاء جدد أو استيراد ملف CSV آخر في أي وقت.
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h3>👥 قائمة الأعضاء <span class="mut small">(${fmt(list.length)} من ${fmt(all.length)})</span></h3>
+      <div class="toolbar">
+        <input class="input search" id="mSearch" placeholder="🔎 اسم / تليفون / رقم عضوية..." value="${esc(UI.memberQuery)}">
+        <select class="select" id="mStatus">
+          <option value="all">كل الحالات</option>
+          ${Object.keys(STATUS_META).map(k => '<option value="' + k + '"' + (UI.memberStatus===k?' selected':'') + '>' + STATUS_META[k].label + '</option>').join('')}
+        </select>
+        <select class="select" id="mType">
+          <option value="all">كل الأقسام</option>
+          <option value="BODYBUILDING"${UI.memberType==='BODYBUILDING'?' selected':''}>BODYBUILDING</option>
+          <option value="FITNESS"${UI.memberType==='FITNESS'?' selected':''}>FITNESS</option>
+          <option value="CONDITIONING"${UI.memberType==='CONDITIONING'?' selected':''}>CONDITIONING</option>
+        </select>
+        <span class="sp"></span>
+        <button class="btn" id="btnScanMember">📷 مسح باركود</button>
+        ${canAdd ? '<button class="btn btn-accent" id="btnAddMember">➕ إضافة عضو</button>' : ''}
+        <button class="btn" id="btnImportCsv">📥 استيراد CSV</button>
+        <button class="btn" id="btnExportMembers">📤 تصدير</button>
+      </div>
+    </div>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr>
+          <th>#</th><th>الاسم</th><th>التليفون</th><th>رقم العضوية</th><th>الأقسام</th>
+          <th class="num">اشتراكات</th><th class="num">إجمالي</th><th class="num">مدفوع</th><th class="num">متبقي</th>
+          <th>آخر اشتراك</th><th>الانتهاء</th><th>الحالة</th><th></th>
+        </tr></thead>
+        <tbody>
+        ${list.length ? list.map((m, i) => `<tr>
+          <td class="num mut">${i+1}</td>
+          <td><b>${esc(m.name)}</b>${m.memberNo ? '<div class="small mut">ID ' + esc(m.memberNo) + '</div>' : ''}</td>
+          <td class="nowrap mono">${esc(m.phone || '—')}</td>
+          <td class="num">${esc(m.memberNo || '—')}</td>
+          <td>${m.types.map(typeBadge).join(' ')}</td>
+          <td class="num">${m.txCount}</td>
+          <td class="num">${fmt(m.total)}</td>
+          <td class="num" style="color:#7ef0a8">${fmt(m.paid)}</td>
+          <td class="num" style="color:${m.due>0?'#ff9d9d':'#8ea0bd'}">${fmt(m.due)}</td>
+          <td class="nowrap">${fmtDate(m.lastDate)}</td>
+          <td class="nowrap">${m.endDate ? fmtDate(m.endDate) : '—'}</td>
+          <td><span class="badge ${STATUS_META[m.status].cls}">${STATUS_META[m.status].label}</span></td>
+          <td><div class="row-actions">
+            <button class="btn btn-sm" data-view-member="${esc(m.key)}">👁</button>
+            <button class="btn btn-sm" data-card-member="${esc(m.key)}" title="كارت وباركود">🎫</button>
+            ${canEd ? '<button class="btn btn-sm" data-edit-member="' + esc(m.key) + '">✏️</button>' : ''}
+            ${canDel ? '<button class="btn btn-sm btn-danger" data-del-member="' + esc(m.key) + '">🗑</button>' : ''}
+          </div></td>
+        </tr>`).join('') : noRow(13)}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+};
+
+AFTER.members = function(){
+  const s = $('#mSearch');
+  if (s) s.addEventListener('input', e => { UI.memberQuery = e.target.value; const p = e.target.selectionStart; render(); const n = $('#mSearch'); if (n){ n.focus(); n.setSelectionRange(p,p); } });
+  const st = $('#mStatus'); if (st) st.addEventListener('change', e => { UI.memberStatus = e.target.value; render(); });
+  const ty = $('#mType');   if (ty) ty.addEventListener('change', e => { UI.memberType = e.target.value; render(); });
+
+  const add = $('#btnAddMember'); if (add) add.addEventListener('click', () => openTxForm(null));
+  const imp = $('#btnImportCsv'); if (imp) imp.addEventListener('click', importCsv);
+  const exp = $('#btnExportMembers'); if (exp) exp.addEventListener('click', () => exportMembersCsv());
+  const sc = $('#btnScanMember'); if (sc) sc.addEventListener('click', () => openScanner(handleScanResult));
+
+  $$('[data-view-member]').forEach(b => b.addEventListener('click', () => viewMember(b.dataset.viewMember)));
+  $$('[data-card-member]').forEach(b => b.addEventListener('click', () => showMemberCard(b.dataset.cardMember)));
+  $$('[data-edit-member]').forEach(b => b.addEventListener('click', () => editMember(b.dataset.editMember)));
+  $$('[data-del-member]').forEach(b => b.addEventListener('click', () => delMember(b.dataset.delMember)));
+};
+
+function findMember(key){
+  return buildMembers().find(m => m.key === key) || null;
+}
+
+function viewMember(key){
+  const m = findMember(key);
+  if (!m) return;
+  const txs = DB.transactions.filter(t => memberKey(t) === key)
+    .sort((a,b) => (b.date||'').localeCompare(a.date||''));
+  const body = `
+    <div class="member-hero">
+      <div class="avatar">${esc((m.name||'?').charAt(0))}</div>
+      <div style="flex:1">
+        <div style="font-size:19px;font-weight:800">${esc(m.name)}</div>
+        <div class="mut small">${esc(m.phone || 'بدون تليفون')} · رقم عضوية ${esc(m.memberNo || '—')}</div>
+      </div>
+      <span class="badge ${STATUS_META[m.status].cls}" style="font-size:13px">${STATUS_META[m.status].label}</span>
+    </div>
+    <div class="stat-row" style="margin-top:16px">
+      <div class="stat-box"><div class="s-lb">إجمالي الاشتراكات</div><div class="s-vl mono">${fmt(m.total)}</div></div>
+      <div class="stat-box"><div class="s-lb">المدفوع</div><div class="s-vl mono" style="color:#7ef0a8">${fmt(m.paid)}</div></div>
+      <div class="stat-box"><div class="s-lb">المتبقي</div><div class="s-vl mono" style="color:#ff9d9d">${fmt(m.due)}</div></div>
+      <div class="stat-box"><div class="s-lb">عدد الاشتراكات</div><div class="s-vl mono">${m.txCount}</div></div>
+    </div>
+    <div class="stat-row" style="margin-top:10px">
+      <div class="stat-box"><div class="s-lb">أول اشتراك</div><div class="s-vl">${fmtDate(m.joinDate)}</div></div>
+      <div class="stat-box"><div class="s-lb">آخر اشتراك</div><div class="s-vl">${fmtDate(m.lastDate)}</div></div>
+      <div class="stat-box"><div class="s-lb">تاريخ الانتهاء</div><div class="s-vl">${m.endDate ? fmtDate(m.endDate) : '—'}</div></div>
+    </div>
+    <div style="margin-top:14px">
+      ${m.types.map(typeBadge).join(' ')}
+      ${m.packages.map(p => '<span class="chip">' + esc(p) + '</span>').join('')}
+      ${m.discount.map(d => '<span class="chip" style="color:#ffc290">خصم: ' + esc(d) + '</span>').join('')}
+      ${m.coaches.map(c => '<span class="chip" style="color:#9ec5ff">كوتش: ' + esc(c) + '</span>').join('')}
+    </div>
+    <h4 style="margin:18px 0 8px">سجل الاشتراكات</h4>
+    <div class="tbl-wrap" style="max-height:280px">
+      <table class="tbl">
+        <thead><tr><th>التاريخ</th><th>الباقة</th><th class="num">المبلغ</th><th class="num">متبقي</th><th>الشهر</th></tr></thead>
+        <tbody>${txs.map(t => `<tr>
+          <td>${fmtDate(t.date)}</td><td>${esc(t.duration||'—')}</td>
+          <td class="num">${fmt(t.amount)}</td><td class="num">${fmt(t.remaining)}</td>
+          <td><span class="badge b-mut">${MONTH_LABEL[t.month]||'—'}</span></td></tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
+  openModal('بيانات العضو', body,
+    '<button class="btn" onclick="closeModal()">إغلاق</button>' +
+    '<button class="btn" id="mvCard">🎫 كارت + باركود</button>' +
+    (can('members','edit') ? '<button class="btn btn-accent" id="mvEdit">✏️ تعديل البيانات</button>' : ''));
+  const b = $('#mvEdit');
+  if (b) b.addEventListener('click', () => { closeModal(); editMember(key); });
+  const c = $('#mvCard');
+  if (c) c.addEventListener('click', () => { closeModal(); showMemberCard(key); });
+  if (can('users','edit')) addAccountButton(key);
+}
+
+/* --- إنشاء حساب عضو لدخول التطبيق --- */
+function addAccountButton(key){
+  const foot = $('#modalFoot');
+  if (!foot) return;
+  const btn = document.createElement('button');
+  btn.className = 'btn';
+  btn.id = 'mvAccount';
+  btn.textContent = '🔑 حساب الدخول';
+  btn.addEventListener('click', () => { closeModal(); openAccountForm(key); });
+  foot.appendChild(btn);
+}
+function openAccountForm(key){
+  const m = findMember(key);
+  if (!m) return;
+  const existing = m.phone ? findAccountByPhone(m.phone) : null;
+  const body = `
+    <form id="modalForm" class="form-grid">
+      <div class="full notice">سيتمكن العضو من الدخول على التطبيق باستخدام <b>رقم التليفون + كلمة المرور</b>
+        ويرى بياناته وإشعاراته فقط.</div>
+      <label class="field"><span>رقم التليفون (اسم المستخدم)</span>
+        <input name="phone" dir="ltr" value="${esc(m.phone || '')}" placeholder="01xxxxxxxxx" required></label>
+      <label class="field"><span>كلمة المرور (4 أرقام على الأقل)</span>
+        <input name="pass" dir="ltr" value="${esc(existing ? existing.pass : '1234')}" required></label>
+      <label class="field full"><span class="chk" style="width:fit-content">
+        <input type="checkbox" name="active" ${(!existing || existing.active) ? 'checked' : ''}> الحساب فعّال</span></label>
+      <div class="full small mut">الحساب الحالي: ${existing ? '<b class="mono">' + esc(existing.phone) + '</b> (سيتم تحديث كلمة المرور)' : '<b>لا يوجد</b> — سيتم إنشاؤه'}</div>
+    </form>`;
+  openModal('🔑 حساب عضو — ' + m.name, body,
+    '<button class="btn" onclick="closeModal()">إلغاء</button>' +
+    (existing ? '<button class="btn btn-danger" id="delAcc">🗑 إلغاء الحساب</button>' : '') +
+    '<button class="btn btn-accent" id="saveAcc">💾 حفظ</button>');
+  $('#saveAcc').addEventListener('click', () => {
+    const f = $('#modalForm');
+    const r = createAccountFor({ phone: f.phone.value, name: m.name, memberId: m.memberNo }, f.pass.value);
+    if (!r.ok){ toast(r.msg, 'err'); return; }
+    r.acc.active = f.active.checked;
+    saveDB(); closeModal(); render(); toast('تم حفظ حساب العضو — الدخول برقم التليفون');
+  });
+  const d = $('#delAcc');
+  if (d) d.addEventListener('click', () => {
+    if (!confirm('إلغاء حساب الدخول لهذا العضو؟')) return;
+    deleteAccount(existing.phone);
+    closeModal(); render(); toast('تم إلغاء الحساب');
+  });
+}
+
+function editMember(key){
+  const m = findMember(key);
+  if (!m) return;
+  const body = `
+    <form id="modalForm" class="form-grid">
+      <label class="field"><span>اسم العضو *</span><input name="name" value="${esc(m.name)}" required></label>
+      <label class="field"><span>رقم التليفون</span><input name="phone" value="${esc(m.phone)}" inputmode="numeric"></label>
+      <label class="field"><span>رقم العضوية</span><input name="memberNo" value="${esc(m.memberNo)}"></label>
+      <label class="field"><span>تاريخ الانتهاء</span><input type="date" name="endDate" value="${esc(m.endDate||'')}"></label>
+      <div class="full notice">سيتم تحديث بيانات العضو في جميع اشتراكاته (${m.txCount} سجل).</div>
+    </form>`;
+  openModal('تعديل بيانات العضو', body,
+    '<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-accent" id="saveMember">💾 حفظ</button>');
+  $('#saveMember').addEventListener('click', () => {
+    const f = $('#modalForm');
+    if (!f.name.value.trim()){ toast('الاسم مطلوب', 'err'); return; }
+    const nn = normName(f.name.value), np = normPhone(f.phone.value), nm = f.memberNo.value.trim();
+    const ne = f.endDate.value || null;
+    DB.transactions.forEach(t => {
+      if (memberKey(t) !== key) return;
+      t.name = nn; t.phone = np; if (nm) t.memberId = nm;
+      if (ne) t.endDate = ne;
+    });
+    saveDB(); closeModal(); render(); renderNav();
+    toast('تم تحديث بيانات العضو');
+  });
+}
+
+function delMember(key){
+  const m = findMember(key);
+  if (!m) return;
+  if (!confirm('هل تريد حذف العضو "' + m.name + '" وكل اشتراكاته (' + m.txCount + ')؟')) return;
+  DB.transactions = DB.transactions.filter(t => memberKey(t) !== key);
+  saveDB(); render(); renderNav();
+  toast('تم حذف العضو');
+}
+
+/* =========================================================
+   الاشتراكات  +  نموذج الإضافة/التعديل
+========================================================= */
+const PACKAGES = ['12MON+3MONFREE','12MON+1MONFREE+1MONFREZZE','12MONTHS','6MONTHS','3MONTHS',
+  '1MONTH','FITNESS','CONDITIONING','PT40SES','PT30SES','PT25SES','PT20SES','PT15SES','PT12SES',
+  'GX 1MONTH 12SES','DAYUSE','INBODY','3MON+25SES','6MON+15SES','12MON+40SES'];
+
+PAGES.subscriptions = function(){
+  const q = UI.txQuery.trim().toLowerCase();
+  let list = monthTx(UI.txMonth === 'all' ? null : UI.txMonth);
+  if (q) list = list.filter(t => (t.name + ' ' + t.phone + ' ' + (t.duration||'') + ' ' + (t.discount||'')).toLowerCase().indexOf(q) >= 0);
+  list = list.slice().sort((a,b) => (b.date||'').localeCompare(a.date||''));
+
+  const canAdd = can('subscriptions','add');
+  const canEd  = can('subscriptions','edit');
+  const canDel = can('subscriptions','delete');
+  const total = salesTotal(list), paid = sum(list, txPaid), due = sum(list, t => Number(t.remaining)||0);
+
+  const soon = buildMembers().filter(m => m.status === 'soon')
+    .sort((a,b) => (a.endDate||'').localeCompare(b.endDate||''));
+
+  return `
+  ${soon.length ? `<div class="notice warn">⏳ <b>${fmt(soon.length)}</b> عضو اشتراكهم قارب على الانتهاء — راجعهم قبل الفوات:
+    ${soon.slice(0,6).map(m => '<span class="chip">' + esc(m.name) + ' · ' + fmtDate(m.endDate) + '</span>').join('')}</div>` : ''}
+
+  <div class="panel">
+    <div class="panel-head">
+      <h3>🎫 الاشتراكات</h3>
+      <div class="toolbar">
+        <input class="input search" id="txSearch" placeholder="🔎 بحث..." value="${esc(UI.txQuery)}">
+        <select class="select" id="txMonth">${monthOptions(UI.txMonth, true)}</select>
+        <span class="sp"></span>
+        ${canAdd ? '<button class="btn btn-accent" id="btnAddTx">➕ اشتراك جديد</button>' : ''}
+        <button class="btn" id="btnExportTx">📤 تصدير</button>
+      </div>
+    </div>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr>
+          <th>التاريخ</th><th>العضو</th><th>الباقة</th><th>النوع</th><th>الخصم</th>
+          <th class="num">المبلغ</th><th class="num">كاش</th><th class="num">فيزا</th>
+          <th class="num">انستا</th><th class="num">فودافون</th><th class="num">متبقي</th>
+          <th>الانتهاء</th><th>الشهر</th><th></th>
+        </tr></thead>
+        <tbody>
+        ${list.length ? list.map(t => {
+          const e = txEnd(t); const st = statusOf(e, t.date);
+          return `<tr>
+            <td class="nowrap">${fmtDate(t.date)}</td>
+            <td><b>${esc(t.name)}</b><div class="small mut">${esc(t.phone||'')}</div></td>
+            <td>${esc(t.duration||'—')}</td>
+            <td>${typeBadge(t.type)}</td>
+            <td class="small">${esc(t.discount||'—')}</td>
+            <td class="num"><b>${fmt(t.amount)}</b></td>
+            <td class="num">${t.cash ? fmt(t.cash) : '—'}</td>
+            <td class="num">${t.visa ? fmt(t.visa) : '—'}</td>
+            <td class="num">${t.instapay ? fmt(t.instapay) : '—'}</td>
+            <td class="num">${t.vodafone ? fmt(t.vodafone) : '—'}</td>
+            <td class="num" style="color:${t.remaining>0?'#ff9d9d':'#8ea0bd'}">${fmt(t.remaining)}</td>
+            <td class="nowrap">${e ? fmtDate(e) : '—'}</td>
+            <td><span class="badge b-mut">${MONTH_LABEL[t.month]||'—'}</span></td>
+            <td><div class="row-actions">
+              ${canEd ? '<button class="btn btn-sm" data-edit-tx="' + t.id + '">✏️</button>' : ''}
+              ${canDel ? '<button class="btn btn-sm btn-danger" data-del-tx="' + t.id + '">🗑</button>' : ''}
+            </div></td>
+          </tr>`;
+        }).join('') : noRow(14)}
+        </tbody>
+        <tfoot><tr>
+          <td colspan="5">الإجمالي (${fmt(list.length)} عملية)</td>
+          <td class="num">${fmt(total)}</td>
+          <td class="num">${fmt(sum(list,t=>t.cash))}</td>
+          <td class="num">${fmt(sum(list,t=>t.visa))}</td>
+          <td class="num">${fmt(sum(list,t=>t.instapay))}</td>
+          <td class="num">${fmt(sum(list,t=>t.vodafone))}</td>
+          <td class="num">${fmt(due)}</td>
+          <td colspan="3">مدفوع: ${fmt(paid)}</td>
+        </tr></tfoot>
+      </table>
+    </div>
+  </div>`;
+};
+
+AFTER.subscriptions = function(){
+  const s = $('#txSearch');
+  if (s) s.addEventListener('input', e => { UI.txQuery = e.target.value; const p = e.target.selectionStart; render(); const n = $('#txSearch'); if (n){ n.focus(); n.setSelectionRange(p,p); } });
+  const mm = $('#txMonth'); if (mm) mm.addEventListener('change', e => { UI.txMonth = e.target.value; render(); });
+  const a = $('#btnAddTx'); if (a) a.addEventListener('click', () => openTxForm(null));
+  const x = $('#btnExportTx'); if (x) x.addEventListener('click', exportTxCsv);
+  $$('[data-edit-tx]').forEach(b => b.addEventListener('click', () => openTxForm(Number(b.dataset.editTx))));
+  $$('[data-del-tx]').forEach(b => b.addEventListener('click', () => {
+    const id = Number(b.dataset.delTx);
+    if (!confirm('حذف هذا الاشتراك؟')) return;
+    DB.transactions = DB.transactions.filter(t => t.id !== id);
+    saveDB(); render(); renderNav(); toast('تم الحذف');
+  }));
+};
+
+function openTxForm(id){
+  const t = id ? DB.transactions.find(x => x.id === id) : null;
+  const defMonth = t ? t.month : (UI.txMonth !== 'all' ? Number(UI.txMonth) : 12);
+  const v = (k, d) => esc(t && t[k] != null ? t[k] : (d == null ? '' : d));
+  const body = `
+  <form id="modalForm" class="form-grid">
+    <div class="sec-title">بيانات العضو</div>
+    <label class="field"><span>اسم العضو *</span><input name="name" list="pkgList" value="${v('name')}" required></label>
+    <label class="field"><span>رقم التليفون</span><input name="phone" inputmode="numeric" value="${v('phone')}"></label>
+    <label class="field"><span>رقم العضوية (ID)</span><input name="memberId" value="${v('memberId')}"></label>
+    <label class="field"><span>القسم</span>
+      <select name="type">
+        ${['BODYBUILDING','FITNESS','CONDITIONING'].map(x => '<option' + (t && t.type === x ? ' selected' : '') + '>' + x + '</option>').join('')}
+        ${t && ['BODYBUILDING','FITNESS','CONDITIONING'].indexOf(t.type) < 0 ? '<option selected>' + esc(t.type) + '</option>' : ''}
+      </select></label>
+
+    <div class="sec-title">الاشتراك</div>
+    <label class="field"><span>الباقة / مدة الاشتراك *</span><input name="duration" list="pkgList2" value="${v('duration')}" placeholder="12MON+3MONFREE"></label>
+    <label class="field"><span>تاريخ الاشتراك *</span><input type="date" name="date" value="${v('date', todayISO())}" required></label>
+    <label class="field"><span>تاريخ الانتهاء (اختياري)</span><input type="date" name="endDate" value="${v('endDate')}"></label>
+    <label class="field"><span>نوع الخصم</span><input name="discount" value="${v('discount')}" placeholder="BASIC / RENEW / VIP..."></label>
+    <label class="field"><span>المبلغ الإجمالي *</span><input type="number" name="amount" min="0" step="1" value="${v('amount', 0)}" required></label>
+    <label class="field"><span>الشهر</span>
+      <select name="month">${[10,11,12].map(m => '<option value="' + m + '"' + (String(defMonth)===String(m)?' selected':'') + '>' + MONTH_LABEL[m] + '</option>').join('')}</select></label>
+
+    <div class="sec-title">التحصيل</div>
+    <label class="field"><span>كاش</span><input type="number" name="cash" min="0" step="1" value="${v('cash',0)}"></label>
+    <label class="field"><span>فيزا</span><input type="number" name="visa" min="0" step="1" value="${v('visa',0)}"></label>
+    <label class="field"><span>انستا باي</span><input type="number" name="instapay" min="0" step="1" value="${v('instapay',0)}"></label>
+    <label class="field"><span>فودافون كاش</span><input type="number" name="vodafone" min="0" step="1" value="${v('vodafone',0)}"></label>
+    <label class="field"><span>المتبقي (يُحسب تلقائيًا)</span><input type="number" name="remaining" id="fRemaining" value="${v('remaining',0)}"></label>
+    <label class="field"><span>المتبقي التلقائي</span><input type="text" id="fAutoRem" disabled value="—"></label>
+
+    <div class="sec-title">المسؤوليات</div>
+    <label class="field"><span>حساب البيع (Account Sales)</span><input name="accountSales" value="${v('accountSales')}"></label>
+    <label class="field"><span>كوتش التنفيذ (Done Coach)</span><input name="doneCoach" value="${v('doneCoach')}"></label>
+    <label class="field"><span>مع الكوتش (With Coach)</span><input name="withCoach" value="${v('withCoach')}"></label>
+    <label class="field"><span>الروتيشن (Rotation)</span><input name="rotation" value="${v('rotation')}"></label>
+    <label class="field full"><span>ملاحظات</span><textarea name="note">${v('note')}</textarea></label>
+    <datalist id="pkgList">${PACKAGES.map(p => '<option value="' + p + '">').join('')}</datalist>
+    <datalist id="pkgList2">${PACKAGES.map(p => '<option value="' + p + '">').join('')}</datalist>
+  </form>`;
+  openModal(t ? 'تعديل الاشتراك' : 'إضافة عضو / اشتراك جديد', body,
+    '<button class="btn" onclick="closeModal()">إلغاء</button>' +
+    '<button class="btn btn-accent" id="saveTx">💾 حفظ</button>');
+
+  const f = $('#modalForm');
+  const recalc = () => {
+    const amt = Number(f.amount.value)||0;
+    const paid = (Number(f.cash.value)||0)+(Number(f.visa.value)||0)+(Number(f.instapay.value)||0)+(Number(f.vodafone.value)||0);
+    const rem = Math.max(0, amt - paid);
+    $('#fAutoRem').value = 'المدفوع ' + fmt(paid) + ' ← المتبقي ' + fmt(rem);
+    if (!t) f.remaining.value = rem;
+  };
+  ['amount','cash','visa','instapay','vodafone'].forEach(n => f[n].addEventListener('input', recalc));
+  recalc();
+
+  $('#saveTx').addEventListener('click', () => {
+    if (!f.name.value.trim()){ toast('اسم العضو مطلوب', 'err'); return; }
+    if (!f.date.value){ toast('تاريخ الاشتراك مطلوب', 'err'); return; }
+    const rec = {
+      name: normName(f.name.value), phone: normPhone(f.phone.value),
+      memberId: f.memberId.value.trim(), type: f.type.value,
+      duration: f.duration.value.trim(), date: f.date.value,
+      endDate: f.endDate.value || null, discount: f.discount.value.trim(),
+      amount: Number(f.amount.value)||0, month: Number(f.month.value),
+      cash: Number(f.cash.value)||0, visa: Number(f.visa.value)||0,
+      instapay: Number(f.instapay.value)||0, vodafone: Number(f.vodafone.value)||0,
+      remaining: Number(f.remaining.value)||0,
+      accountSales: f.accountSales.value.trim(), doneCoach: f.doneCoach.value.trim(),
+      withCoach: f.withCoach.value.trim(), rotation: f.rotation.value.trim(),
+      note: f.note.value.trim()
+    };
+    if (!rec.endDate && rec.duration){
+      const months = getMonthsFrom(rec.duration);
+      if (months != null) rec.endDate = addMonths(rec.date, months);
+    }
+    if (t){ Object.assign(t, rec); }
+    else { rec.id = ++DB.seq.tx; if (!rec.id || DB.transactions.some(x=>x.id===rec.id)) rec.id = uid(); DB.transactions.push(rec); }
+    saveDB(); closeModal(); render(); renderNav();
+    toast(t ? 'تم تعديل الاشتراك' : 'تمت إضافة العضو بنجاح');
+  });
+}
+
+function getMonthsFrom(dur){
+  if (!dur) return null;
+  const t = String(dur).toUpperCase();
+  if (/^(FITNESS|CONDITIONING)$/.test(t)) return 1;
+  const clean = t.replace(/\d+\s*SES/g, ' ');
+  let m = 0, found = false;
+  const re = /(\d+)\s*M/g; let x;
+  while ((x = re.exec(clean))){ m += Number(x[1]); found = true; }
+  if (found) return m;
+  if (/DAYUSE|INBODY/.test(t)) return 0;
+  if (/MONTH|MON/.test(t)) return 1;
+  return null;
+}
+
+/* =========================================================
+   الحضور
+========================================================= */
+PAGES.attendance = function(){
+  const date = UI.attDate || todayISO();
+  const list = DB.attendance.filter(a => a.date === date)
+    .slice().sort((a,b) => (b.time||'').localeCompare(a.time||''));
+  const q = UI.attQuery.trim().toLowerCase();
+  const filtered = q ? list.filter(a => (a.name + ' ' + a.phone).toLowerCase().indexOf(q) >= 0) : list;
+
+  return `
+  <div class="kpis">
+    <div class="kpi k-green"><span class="k-ico">✅</span><div class="k-lb">حضور اليوم</div>
+      <div class="k-vl mono">${fmt(list.length)}</div><div class="k-sub">${fmtDate(date)}</div></div>
+    <div class="kpi"><span class="k-ico">📅</span><div class="k-lb">إجمالي سجلات الحضور</div>
+      <div class="k-vl mono">${fmt(DB.attendance.length)}</div></div>
+    <div class="kpi k-blue"><span class="k-ico">👥</span><div class="k-lb">الأعضاء المسجّلون</div>
+      <div class="k-vl mono">${fmt(new Set(DB.attendance.map(a => a.name + a.phone)).size)}</div></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h3>✅ سجل الحضور</h3>
+      <div class="toolbar">
+        <input type="date" class="input" id="attDate" value="${date}">
+        <input class="input search" id="attSearch" placeholder="🔎 بحث..." value="${esc(UI.attQuery)}">
+        <span class="sp"></span>
+        ${can('attendance','add') ? '<button class="btn btn-accent" id="btnAttAdd">➕ تسجيل حضور</button>' : ''}
+      </div>
+    </div>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>#</th><th>الوقت</th><th>العضو</th><th>التليفون</th><th>ملاحظات</th><th></th></tr></thead>
+        <tbody>
+        ${filtered.length ? filtered.map((a,i) => `<tr>
+          <td class="num mut">${i+1}</td>
+          <td class="num mono">${esc(a.time)}</td>
+          <td><b>${esc(a.name)}</b></td>
+          <td class="mono">${esc(a.phone||'—')}</td>
+          <td class="small mut">${esc(a.note||'—')}</td>
+          <td>${can('attendance','delete') ? '<button class="btn btn-sm btn-danger" data-del-att="' + a.id + '">🗑</button>' : ''}</td>
+        </tr>`).join('') : noRow(6)}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+};
+
+AFTER.attendance = function(){
+  const d = $('#attDate'); if (d) d.addEventListener('change', e => { UI.attDate = e.target.value; render(); });
+  const s = $('#attSearch'); if (s) s.addEventListener('input', e => { UI.attQuery = e.target.value; const p=e.target.selectionStart; render(); const n=$('#attSearch'); if(n){n.focus();n.setSelectionRange(p,p);} });
+  const a = $('#btnAttAdd'); if (a) a.addEventListener('click', openAttForm);
+  $$('[data-del-att]').forEach(b => b.addEventListener('click', () => {
+    if (!confirm('حذف سجل الحضور؟')) return;
+    DB.attendance = DB.attendance.filter(x => String(x.id) !== b.dataset.delAtt);
+    saveDB(); render(); toast('تم الحذف');
+  }));
+};
+
+function openAttForm(){
+  const ms = buildMembers();
+  const body = `
+  <form id="modalForm" class="form-grid">
+    <label class="field full"><span>العضو *</span>
+      <input name="name" id="attMember" list="attMembers" placeholder="اكتب اسم العضو أو التليفون" required>
+      <datalist id="attMembers">${ms.map(m => '<option value="' + esc(m.name) + '">' + esc(m.phone||'') + '</option>').join('')}</datalist>
+    </label>
+    <label class="field"><span>التليفون</span><input name="phone" id="attPhone" inputmode="numeric"></label>
+    <label class="field"><span>التاريخ</span><input type="date" name="date" value="${UI.attDate || todayISO()}"></label>
+    <label class="field full"><span>ملاحظات</span><input name="note" placeholder="حصة صباحية / تجربة / ..."></label>
+  </form>`;
+  openModal('تسجيل حضور', body,
+    '<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-accent" id="saveAtt">✅ تسجيل</button>');
+
+  $('#attMember').addEventListener('change', e => {
+    const m = ms.find(x => x.name.toLowerCase() === e.target.value.trim().toLowerCase());
+    if (m) $('#attPhone').value = m.phone;
+  });
+
+  $('#saveAtt').addEventListener('click', () => {
+    const f = $('#modalForm');
+    const name = normName(f.name.value);
+    if (!name){ toast('اسم العضو مطلوب', 'err'); return; }
+    const now = new Date();
+    DB.attendance.push({
+      id: ++DB.seq.att || uid(), date: f.date.value, time: pad(now.getHours()) + ':' + pad(now.getMinutes()),
+      name: name, phone: normPhone(f.phone.value), note: f.note.value.trim()
+    });
+    saveDB(); closeModal(); render(); toast('تم تسجيل الحضور ✅');
+  });
+}
+
+/* =========================================================
+   المدفوعات
+========================================================= */
+PAGES.payments = function(){
+  const m = UI.payMonth === 'all' ? null : UI.payMonth;
+  const txs = monthTx(m).filter(t => txPaid(t) > 0 || Number(t.remaining) > 0);
+  const mt = methodTotals(monthTx(m));
+  const due = sum(monthTx(m), t => Number(t.remaining)||0);
+  const manual = DB.payments.filter(p => !m || String(p.month) === String(m))
+    .slice().sort((a,b) => (b.date||'').localeCompare(a.date||''));
+  const canAdd = can('payments','add');
+  const canDel = can('payments','delete');
+
+  return `
+  <div class="kpis">
+    ${mt.map((x,i) => `<div class="kpi ${['k-green','k-blue','k-purple','k-yellow'][i]}">
+      <span class="k-ico">${['💵','💳','📱','📲'][i]}</span>
+      <div class="k-lb">${x.label}</div><div class="k-vl mono">${fmt(x.value)}</div>
+      <div class="k-sub">${m ? MONTH_LABEL[m] : 'كل الشهور'}</div></div>`).join('')}
+    <div class="kpi k-red"><span class="k-ico">⏰</span><div class="k-lb">إجمالي المتبقي</div>
+      <div class="k-vl mono">${fmt(due)}</div></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h3>💳 تحصيل الاشتراكات</h3>
+      <div class="toolbar">
+        <select class="select" id="payMonth">${monthOptions(UI.payMonth, true)}</select>
+        <span class="sp"></span>
+        ${canAdd ? '<button class="btn btn-accent" id="btnAddPay">➕ تسجيل دفعة</button>' : ''}
+      </div>
+    </div>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>التاريخ</th><th>العضو</th><th>الباقة</th>
+          <th class="num">الإجمالي</th><th class="num">كاش</th><th class="num">فيزا</th>
+          <th class="num">انستا</th><th class="num">فودافون</th><th class="num">المدفوع</th><th class="num">المتبقي</th></tr></thead>
+        <tbody>
+        ${txs.length ? txs.map(t => `<tr>
+          <td class="nowrap">${fmtDate(t.date)}</td>
+          <td><b>${esc(t.name)}</b><div class="small mut">${esc(t.phone||'')}</div></td>
+          <td>${esc(t.duration||'—')}</td>
+          <td class="num">${fmt(t.amount)}</td>
+          <td class="num">${t.cash?fmt(t.cash):'—'}</td>
+          <td class="num">${t.visa?fmt(t.visa):'—'}</td>
+          <td class="num">${t.instapay?fmt(t.instapay):'—'}</td>
+          <td class="num">${t.vodafone?fmt(t.vodafone):'—'}</td>
+          <td class="num" style="color:#7ef0a8"><b>${fmt(txPaid(t))}</b></td>
+          <td class="num" style="color:${t.remaining>0?'#ff9d9d':'#8ea0bd'}">${fmt(t.remaining)}</td>
+        </tr>`).join('') : noRow(10)}
+        </tbody>
+        <tfoot><tr>
+          <td colspan="3">الإجمالي</td>
+          <td class="num">${fmt(sum(txs,t=>t.amount))}</td>
+          <td class="num">${fmt(sum(txs,t=>t.cash))}</td>
+          <td class="num">${fmt(sum(txs,t=>t.visa))}</td>
+          <td class="num">${fmt(sum(txs,t=>t.instapay))}</td>
+          <td class="num">${fmt(sum(txs,t=>t.vodafone))}</td>
+          <td class="num" style="color:#7ef0a8">${fmt(sum(txs,txPaid))}</td>
+          <td class="num">${fmt(sum(txs,t=>t.remaining))}</td>
+        </tr></tfoot>
+      </table>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h3>🧾 سجل الدفعات المسجّلة يدويًا</h3></div>
+    <div class="tbl-wrap" style="max-height:300px">
+      <table class="tbl">
+        <thead><tr><th>التاريخ</th><th>العضو</th><th>الطريقة</th><th class="num">المبلغ</th><th>ملاحظات</th><th></th></tr></thead>
+        <tbody>
+        ${manual.length ? manual.map(p => `<tr>
+          <td>${fmtDate(p.date)}</td><td><b>${esc(p.name)}</b></td>
+          <td><span class="badge b-blue">${esc(p.methodLabel)}</span></td>
+          <td class="num" style="color:#7ef0a8">${fmt(p.amount)}</td>
+          <td class="small mut">${esc(p.note||'—')}</td>
+          <td>${canDel ? '<button class="btn btn-sm btn-danger" data-del-pay="' + p.id + '">🗑</button>' : ''}</td>
+        </tr>`).join('') : noRow(6)}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+};
+
+AFTER.payments = function(){
+  const m = $('#payMonth'); if (m) m.addEventListener('change', e => { UI.payMonth = e.target.value; render(); });
+  const a = $('#btnAddPay'); if (a) a.addEventListener('click', openPayForm);
+  $$('[data-del-pay]').forEach(b => b.addEventListener('click', () => {
+    if (!confirm('حذف الدفعة؟')) return;
+    DB.payments = DB.payments.filter(x => String(x.id) !== b.dataset.delPay);
+    saveDB(); render(); toast('تم الحذف');
+  }));
+};
+
+function openPayForm(){
+  const ms = buildMembers();
+  const body = `
+  <form id="modalForm" class="form-grid">
+    <label class="field full"><span>العضو *</span>
+      <input name="member" id="payMember" list="payMembers" placeholder="اكتب اسم العضو" required>
+      <datalist id="payMembers">${ms.map(m => '<option value="' + esc(m.name) + '">' + esc(m.phone||'') + '</option>').join('')}</datalist>
+    </label>
+    <label class="field"><span>طريقة الدفع *</span>
+      <select name="method">${PAY_METHODS.map(p => '<option value="' + p.key + '">' + p.label + '</option>').join('')}</select></label>
+    <label class="field"><span>المبلغ *</span><input type="number" name="amount" min="1" step="1" required></label>
+    <label class="field"><span>التاريخ</span><input type="date" name="date" value="${todayISO()}"></label>
+    <label class="field"><span>الشهر</span><select name="month">${[10,11,12].map(m => '<option value="' + m + '"' + (String(UI.payMonth)===String(m)?' selected':'') + '>' + MONTH_LABEL[m] + '</option>').join('')}</select></label>
+    <label class="field full"><span>ملاحظات</span><input name="note" placeholder="دفعة مقدمة / سداد متبقي..."></label>
+  </form>
+  <div class="notice" style="margin-top:12px">سيتم إضافة المبلغ إلى أقرب اشتراك للمعضو لديه متبقي، وتسجيل الدفعة في السجل.</div>`;
+
+  openModal('تسجيل دفعة', body,
+    '<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-accent" id="savePay">💾 حفظ</button>');
+
+  $('#savePay').addEventListener('click', () => {
+    const f = $('#modalForm');
+    const name = normName(f.member.value);
+    const amount = Number(f.amount.value)||0;
+    if (!name){ toast('اختر العضو', 'err'); return; }
+    if (amount <= 0){ toast('أدخل مبلغ صحيح', 'err'); return; }
+    const ms = buildMembers();
+    const m = ms.find(x => x.name.toLowerCase() === name.toLowerCase()) ||
+              ms.find(x => x.name.toLowerCase().indexOf(name.toLowerCase()) === 0);
+    if (!m){ toast('لم يتم العثور على العضو', 'err'); return; }
+
+    const key = m.key;
+    const target = DB.transactions.filter(t => memberKey(t) === key && Number(t.remaining) > 0)
+      .sort((a,b) => (a.date||'').localeCompare(b.date||''))[0] ||
+      DB.transactions.filter(t => memberKey(t) === key).slice(-1)[0];
+
+    const mk = PAY_METHODS.find(p => p.key === f.method.value) || PAY_METHODS[0];
+    if (target){
+      target[mk.key] = (Number(target[mk.key])||0) + amount;
+      target.remaining = Math.max(0, (Number(target.remaining)||0) - amount);
+    }
+    DB.payments.push({
+      id: ++DB.seq.pay || uid(), txId: target ? target.id : null, name: m.name, phone: m.phone,
+      method: mk.key, methodLabel: mk.label, amount: amount, date: f.date.value,
+      month: Number(f.month.value), note: f.note.value.trim()
+    });
+    saveDB(); closeModal(); render(); toast('تم تسجيل الدفعة ✅');
+  });
+}
+
+/* =========================================================
+   المصروفات
+========================================================= */
+PAGES.expenses = function(){
+  const list = monthEx(UI.exMonth === 'all' ? null : UI.exMonth);
+  const q = (UI.exQuery||'').trim().toLowerCase();
+  const filtered = q ? list.filter(e => String(e.desc).toLowerCase().indexOf(q) >= 0) : list;
+  const canAdd = can('expenses','add'), canEd = can('expenses','edit'), canDel = can('expenses','delete');
+  const t = k => sum(filtered, e => Number(e[k])||0);
+
+  return `
+  <div class="kpis">
+    ${[['cash','💵','مصروفات كاش','k-green'],['visa','💳','مصروفات فيزا','k-blue'],
+       ['instapay','📱','انستا باي','k-purple'],['vodafone','📲','فودافون كاش','k-yellow'],
+       ['advance','🤝','السلف',''],['salaries','🏦','الرواتب','k-red'],
+       ['paidFromRemaining','🔁','مدفوع من المتبقيات','']].map(x => `
+      <div class="kpi ${x[3]}"><span class="k-ico">${x[1]}</span>
+        <div class="k-lb">${x[2]}</div><div class="k-vl mono">${fmt(t(x[0]))}</div></div>`).join('')}
+    <div class="kpi k-red"><span class="k-ico">Σ</span><div class="k-lb">إجمالي المصروفات</div>
+      <div class="k-vl mono">${fmt(sum(filtered, exTotal))}</div></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h3>🧾 المصروفات</h3>
+      <div class="toolbar">
+        <input class="input search" id="exSearch" placeholder="🔎 بحث في البيان..." value="${esc(UI.exQuery||'')}">
+        <select class="select" id="exMonth">${monthOptions(UI.exMonth, true)}</select>
+        <span class="sp"></span>
+        ${canAdd ? '<button class="btn btn-accent" id="btnAddEx">➕ إضافة مصروف</button>' : ''}
+      </div>
+    </div>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>#</th><th>بيان المصروفات</th>
+          <th class="num">كاش</th><th class="num">فيزا</th><th class="num">انستا</th><th class="num">فودافون</th>
+          <th class="num">سلف</th><th class="num">رواتب</th><th class="num">من المتبقيات</th>
+          <th class="num">الإجمالي</th><th>الشهر</th><th></th></tr></thead>
+        <tbody>
+        ${filtered.length ? filtered.map((e,i) => `<tr>
+          <td class="num mut">${i+1}</td>
+          <td><b>${esc(e.desc)}</b></td>
+          <td class="num">${e.cash?fmt(e.cash):'—'}</td>
+          <td class="num">${e.visa?fmt(e.visa):'—'}</td>
+          <td class="num">${e.instapay?fmt(e.instapay):'—'}</td>
+          <td class="num">${e.vodafone?fmt(e.vodafone):'—'}</td>
+          <td class="num">${e.advance?fmt(e.advance):'—'}</td>
+          <td class="num">${e.salaries?fmt(e.salaries):'—'}</td>
+          <td class="num">${e.paidFromRemaining?fmt(e.paidFromRemaining):'—'}</td>
+          <td class="num"><b>${fmt(exTotal(e))}</b></td>
+          <td><span class="badge b-mut">${MONTH_LABEL[e.month]||'—'}</span></td>
+          <td><div class="row-actions">
+            ${canEd ? '<button class="btn btn-sm" data-edit-ex="' + e.id + '">✏️</button>' : ''}
+            ${canDel ? '<button class="btn btn-sm btn-danger" data-del-ex="' + e.id + '">🗑</button>' : ''}
+          </div></td>
+        </tr>`).join('') : noRow(12)}
+        </tbody>
+        <tfoot><tr>
+          <td colspan="2">الإجمالي (${fmt(filtered.length)} بند)</td>
+          <td class="num">${fmt(t('cash'))}</td><td class="num">${fmt(t('visa'))}</td>
+          <td class="num">${fmt(t('instapay'))}</td><td class="num">${fmt(t('vodafone'))}</td>
+          <td class="num">${fmt(t('advance'))}</td><td class="num">${fmt(t('salaries'))}</td>
+          <td class="num">${fmt(t('paidFromRemaining'))}</td>
+          <td class="num">${fmt(sum(filtered, exTotal))}</td><td colspan="2"></td>
+        </tr></tfoot>
+      </table>
+    </div>
+  </div>`;
+};
+
+AFTER.expenses = function(){
+  const s = $('#exSearch');
+  if (s) s.addEventListener('input', e => { UI.exQuery = e.target.value; const p=e.target.selectionStart; render(); const n=$('#exSearch'); if(n){n.focus();n.setSelectionRange(p,p);} });
+  const m = $('#exMonth'); if (m) m.addEventListener('change', e => { UI.exMonth = e.target.value; render(); });
+  const a = $('#btnAddEx'); if (a) a.addEventListener('click', () => openExForm(null));
+  $$('[data-edit-ex]').forEach(b => b.addEventListener('click', () => openExForm(Number(b.dataset.editEx))));
+  $$('[data-del-ex]').forEach(b => b.addEventListener('click', () => {
+    if (!confirm('حذف هذا المصروف؟')) return;
+    DB.expenses = DB.expenses.filter(x => x.id !== Number(b.dataset.delEx));
+    saveDB(); render(); toast('تم الحذف');
+  }));
+};
+
+function openExForm(id){
+  const e = id ? DB.expenses.find(x => x.id === id) : null;
+  const v = k => esc(e && e[k] != null ? e[k] : 0);
+  const body = `
+  <form id="modalForm" class="form-grid">
+    <label class="field full"><span>بيان المصروفات *</span>
+      <input name="desc" value="${e?esc(e.desc):''}" placeholder="إيجار / مياه / كهرباء / صيانة..." required></label>
+    <label class="field"><span>كاش</span><input type="number" name="cash" step="1" value="${v('cash')}"></label>
+    <label class="field"><span>فيزا</span><input type="number" name="visa" step="1" value="${v('visa')}"></label>
+    <label class="field"><span>انستا باي</span><input type="number" name="instapay" step="1" value="${v('instapay')}"></label>
+    <label class="field"><span>فودافون كاش</span><input type="number" name="vodafone" step="1" value="${v('vodafone')}"></label>
+    <label class="field"><span>السلف</span><input type="number" name="advance" step="1" value="${v('advance')}"></label>
+    <label class="field"><span>الرواتب</span><input type="number" name="salaries" step="1" value="${v('salaries')}"></label>
+    <label class="field"><span>مدفوع من المتبقيات</span><input type="number" name="paidFromRemaining" step="1" value="${v('paidFromRemaining')}"></label>
+    <label class="field"><span>الشهر</span>
+      <select name="month">${[10,11,12].map(m => '<option value="' + m + '"' + (e && String(e.month)===String(m) ? ' selected' : (String(UI.exMonth)===String(m)?' selected':'')) + '>' + MONTH_LABEL[m] + '</option>').join('')}</select></label>
+  </form>`;
+  openModal(e ? 'تعديل مصروف' : 'إضافة مصروف', body,
+    '<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-accent" id="saveEx">💾 حفظ</button>');
+  $('#saveEx').addEventListener('click', () => {
+    const f = $('#modalForm');
+    const desc = f.desc.value.trim();
+    if (!desc){ toast('بيان المصروف مطلوب', 'err'); return; }
+    const rec = { desc: desc, month: Number(f.month.value) };
+    ['cash','visa','instapay','vodafone','advance','salaries','paidFromRemaining'].forEach(k => rec[k] = Number(f[k].value)||0);
+    if (e) Object.assign(e, rec);
+    else { rec.id = uid(); DB.expenses.push(rec); }
+    saveDB(); closeModal(); render(); toast('تم الحفظ');
+  });
+}
+
+/* =========================================================
+   المدربون والأقسام
+========================================================= */
+PAGES.coaches = function(){
+  const txs = DB.transactions;
+  const depts = ['BODYBUILDING','FITNESS','CONDITIONING'].map(d => {
+    const list = txs.filter(t => t.type === d);
+    return { name:d, count:list.length, value:salesTotal(list),
+             members:new Set(list.map(t => t.name + t.phone)).size };
+  });
+
+  const staffMap = new Map();
+  const push = (name, role, t) => {
+    name = String(name||'').trim();
+    if (!name || name.toUpperCase() === 'NO') return;
+    const k = name.toUpperCase().replace(/\s+/g,'');
+    if (!staffMap.has(k)) staffMap.set(k, { name:name, roles:new Set(), count:0, value:0, months:new Set() });
+    const s = staffMap.get(k);
+    s.roles.add(role); s.count++; s.value += Number(t.amount)||0; if (t.month) s.months.add(t.month);
+  };
+  txs.forEach(t => {
+    push(t.accountSales, 'حساب البيع', t);
+    push(t.doneCoach, 'كوتش التنفيذ', t);
+    push(t.withCoach, 'مع الكوتش', t);
+    push(t.rotation, 'روتيشن', t);
+  });
+  const staff = Array.from(staffMap.values()).map(s => ({ name:s.name, roles:Array.from(s.roles),
+    count:s.count, value:Math.round(s.value), months:Array.from(s.months).sort() }));
+  staff.sort((a,b) => b.value - a.value);
+
+  const roleColor = r => r.indexOf('روتيشن')>=0 ? 'b-purple' : (r.indexOf('حساب البيع')>=0 ? 'b-acc' : 'b-blue');
+  const maxVal = Math.max.apply(null, staff.map(s => s.value).concat([1]));
+
+  return `
+  <div class="grid2">
+    <div class="panel">
+      <div class="panel-head"><h3>🏗️ أقسام الجيم</h3></div>
+      <div class="panel-body">
+        ${depts.map(d => `
+          <div style="margin-bottom:16px">
+            <div style="display:flex;justify-content:space-between;margin-bottom:6px">
+              <b>${esc(d.name)}</b>
+              <span class="mut small">${fmt(d.count)} اشتراك · ${fmt(d.members)} عضو</span>
+            </div>
+            <div class="meter"><i style="width:${Math.max(3, d.value/Math.max.apply(null,depts.map(x=>x.value).concat([1]))*100)}%;background:linear-gradient(90deg,var(--acc),#ff5a00)"></i></div>
+            <div class="small mut" style="margin-top:5px">الإيراد: <b style="color:#7ef0a8">${fmt(d.value)}</b> ${DB.settings.currency}</div>
+          </div>`).join('')}
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h3>📊 الإيراد حسب القسم</h3></div>
+      <div class="panel-body">${barChart(depts.map(d => ({ label:d.name, value:d.value })))}</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h3>🏋️ المدربون والموظفون</h3>
+      <span class="mut small">${fmt(staff.length)} موظف مسجّل في بيانات الاشتراكات</span></div>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>#</th><th>الاسم</th><th>المسؤوليات</th><th class="num">عدد الاشتراكات</th>
+          <th class="num">قيمة الاشتراكات</th><th>الشهور</th><th style="width:180px">الحصة</th></tr></thead>
+        <tbody>
+        ${staff.length ? staff.map((s,i) => `<tr>
+          <td class="num mut">${i+1}</td>
+          <td><b>${esc(s.name)}</b></td>
+          <td>${Array.from(s.roles).map(r => '<span class="badge ' + roleColor(r) + '">' + esc(r) + '</span>').join(' ')}</td>
+          <td class="num">${fmt(s.count)}</td>
+          <td class="num" style="color:#7ef0a8">${fmt(s.value)}</td>
+          <td>${s.months.map(m => '<span class="badge b-mut">' + (MONTH_LABEL[m]||m) + '</span>').join(' ')}</td>
+          <td><div class="meter"><i style="width:${Math.max(3, s.value/maxVal*100)}%;background:linear-gradient(90deg,var(--blue),#60a5fa)"></i></div></td>
+        </tr>`).join('') : noRow(7)}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+};
+
+/* =========================================================
+   التقارير
+========================================================= */
+PAGES.reports = function(){
+  const m = UI.reportMonth;
+  const txs = monthTx(m), exps = monthEx(m);
+  const sales = salesTotal(txs), exp = expensesTotal(exps);
+  const mt = methodTotals(txs);
+  const due = sum(txs, t => Number(t.remaining)||0);
+
+  const rows = [10,11,12].map(mm => {
+    const t2 = monthTx(mm), e2 = monthEx(mm);
+    const s2 = salesTotal(t2), x2 = expensesTotal(e2);
+    return { m:mm, sales:s2, cash:sum(t2,t=>t.cash), visa:sum(t2,t=>t.visa),
+             insta:sum(t2,t=>t.instapay), voda:sum(t2,t=>t.vodafone),
+             due:sum(t2,t=>t.remaining), exp:x2, net:s2-x2, txs:t2.length };
+  });
+
+  const pkgMap = new Map();
+  txs.forEach(t => { const k = t.duration || 'غير محدد'; pkgMap.set(k, (pkgMap.get(k)||0) + 1); });
+  const topPkg = Array.from(pkgMap.entries()).sort((a,b) => b[1]-a[1]).slice(0,8);
+  const maxPkg = Math.max.apply(null, topPkg.map(x=>x[1]).concat([1]));
+
+  const discMap = new Map();
+  txs.forEach(t => { const k = t.discount || 'بدون خصم'; discMap.set(k, (discMap.get(k)||0) + (Number(t.amount)||0)); });
+  const topDisc = Array.from(discMap.entries()).sort((a,b) => b[1]-a[1]).slice(0,6);
+
+  return `
+  <div class="toolbar">
+    <select class="select" id="repMonth">${monthOptions(m, false)}</select>
+    <span class="sp"></span>
+    <button class="btn" id="btnPrint">🖨️ طباعة</button>
+    <button class="btn" id="btnExportRep">📤 تصدير CSV</button>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi k-green"><span class="k-ico">💰</span><div class="k-lb">مبيعات ${MONTH_LABEL[m]}</div>
+      <div class="k-vl mono">${fmt(sales)}</div><div class="k-sub">${fmt(txs.length)} عملية</div></div>
+    <div class="kpi k-red"><span class="k-ico">🧾</span><div class="k-lb">مصروفات ${MONTH_LABEL[m]}</div>
+      <div class="k-vl mono">${fmt(exp)}</div><div class="k-sub">${fmt(exps.length)} بند</div></div>
+    <div class="kpi k-blue"><span class="k-ico">📈</span><div class="k-lb">صافي الربح</div>
+      <div class="k-vl mono">${fmt(sales-exp)}</div></div>
+    <div class="kpi k-purple"><span class="k-ico">⏰</span><div class="k-lb">المتبقيات</div>
+      <div class="k-vl mono">${fmt(due)}</div></div>
+    <div class="kpi k-yellow"><span class="k-ico">💵</span><div class="k-lb">نقدية محصّلة</div>
+      <div class="k-vl mono">${fmt(sum(txs,txPaid))}</div></div>
+  </div>
+
+  <div class="grid2">
+    <div class="panel">
+      <div class="panel-head"><h3>💳 طرق الدفع — ${MONTH_LABEL[m]}</h3></div>
+      <div class="panel-body">${donut(mt, 'المحصّل', sum(mt, x=>x.value))}</div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h3>🎫 أكثر الباقات طلبًا</h3></div>
+      <div class="panel-body">
+        ${topPkg.length ? topPkg.map(p => `
+          <div style="margin-bottom:11px">
+            <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:5px">
+              <span>${esc(p[0])}</span><b>${fmt(p[1])}</b></div>
+            <div class="meter"><i style="width:${p[1]/maxPkg*100}%;background:linear-gradient(90deg,var(--purple),#c084fc)"></i></div>
+          </div>`).join('') : '<div class="empty">لا بيانات</div>'}
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h3>📊 مقارنة شهرية — الموسم ${DB.settings.seasonYear}</h3></div>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>الشهر</th><th class="num">عمليات</th><th class="num">المبيعات</th>
+          <th class="num">كاش</th><th class="num">فيزا</th><th class="num">انستا باي</th>
+          <th class="num">فودافون كاش</th><th class="num">المتبقي</th>
+          <th class="num">المصروفات</th><th class="num">صافي الربح</th></tr></thead>
+        <tbody>
+        ${rows.map(r => `<tr${String(r.m)===String(m)?' style="background:#1b2842"':''}>
+          <td><b>${MONTH_LABEL[r.m]}</b></td>
+          <td class="num">${fmt(r.txs)}</td>
+          <td class="num"><b>${fmt(r.sales)}</b></td>
+          <td class="num">${fmt(r.cash)}</td>
+          <td class="num">${fmt(r.visa)}</td>
+          <td class="num">${fmt(r.insta)}</td>
+          <td class="num">${fmt(r.voda)}</td>
+          <td class="num" style="color:#ff9d9d">${fmt(r.due)}</td>
+          <td class="num" style="color:#ffb0b0">${fmt(r.exp)}</td>
+          <td class="num" style="color:${r.net>=0?'#7ef0a8':'#ff9d9d'}"><b>${fmt(r.net)}</b></td>
+        </tr>`).join('')}
+        </tbody>
+        <tfoot><tr>
+          <td>الإجمالي</td><td class="num">${fmt(sum(rows,r=>r.txs))}</td>
+          <td class="num">${fmt(sum(rows,r=>r.sales))}</td>
+          <td class="num">${fmt(sum(rows,r=>r.cash))}</td>
+          <td class="num">${fmt(sum(rows,r=>r.visa))}</td>
+          <td class="num">${fmt(sum(rows,r=>r.insta))}</td>
+          <td class="num">${fmt(sum(rows,r=>r.voda))}</td>
+          <td class="num">${fmt(sum(rows,r=>r.due))}</td>
+          <td class="num">${fmt(sum(rows,r=>r.exp))}</td>
+          <td class="num">${fmt(sum(rows,r=>r.net))}</td>
+        </tr></tfoot>
+      </table>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h3>🏷️ مبيعات حسب نوع الخصم — ${MONTH_LABEL[m]}</h3></div>
+    <div class="panel-body">
+      <div class="stat-row">
+        ${topDisc.map(d => `<div class="stat-box"><div class="s-lb">${esc(d[0])}</div>
+          <div class="s-vl mono">${fmt(d[1])}</div></div>`).join('') || '<div class="mut">لا بيانات</div>'}
+      </div>
+    </div>
+  </div>`;
+};
+
+AFTER.reports = function(){
+  const m = $('#repMonth'); if (m) m.addEventListener('change', e => { UI.reportMonth = e.target.value; render(); });
+  const p = $('#btnPrint'); if (p) p.addEventListener('click', () => window.print());
+  const x = $('#btnExportRep'); if (x) x.addEventListener('click', exportReportCsv);
+};
+
+/* =========================================================
+   المستخدمون والصلاحيات
+========================================================= */
+PAGES.users = function(){
+  const canEditUsers = can('users','edit');
+  const roleTag = r => {
+    const rec = DB.roles[r] || DEFAULT_ROLES[r] || { label:r };
+    const cls = r==='admin' ? 'b-acc' : (r==='manager' ? 'b-blue' : (r==='cashier' ? 'b-ok' : (r==='trainer' ? 'b-purple' : 'b-mut')));
+    return '<span class="role-tag badge ' + cls + '">' + esc(rec.label) + '</span>';
+  };
+
+  const matrix = MODULES.map(mod => {
+    const cells = Object.keys(DB.roles).map(rid => {
+      const rec = DB.roles[rid];
+      const str = rec.locked ? 'vaed' : ((rec.perms && rec.perms[mod.id]) || '');
+      const boxes = PERMS.map(p => {
+        const on = str.indexOf(codeOf(p)) >= 0;
+        return '<label class="chk' + (on?' on':'') + (rec.locked?' dis':'') + '">' +
+          '<input type="checkbox" data-role="' + rid + '" data-mod="' + mod.id + '" data-perm="' + p + '"' +
+          (on?' checked':'') + (rec.locked?' disabled':'') + '>' + PERM_LABEL[p] + '</label>';
+      }).join('');
+      return '<td><div class="perm">' + boxes + '</div></td>';
+    }).join('');
+    return '<tr><td class="mod">' + mod.ico + ' ' + esc(mod.label) + '<div class="small mut">' + esc(mod.group) + '</div></td>' + cells + '</tr>';
+  }).join('');
+
+  return `
+  <div class="notice ok">🔐 <b>خصوصيات الإدارة على بقية أقسام الجيم:</b>
+    كل دور (مدير / أمين صندوق / مدرب / استقبال) يُسمح له بما يريد فقط من كل قسم.
+    دور <b>مدير النظام</b> يمتلك كل الصلاحيات ولا يمكن تعديله.</div>
+
+  <div class="panel">
+    <div class="panel-head"><h3>👥 المستخدمون</h3>
+      <div class="toolbar"><span class="sp"></span>
+      ${canEditUsers ? '<button class="btn btn-accent" id="btnAddUser">➕ إضافة مستخدم</button>' : ''}</div></div>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>#</th><th>الاسم</th><th>اسم المستخدم</th><th>كلمة المرور</th><th>الدور</th><th>الحالة</th><th></th></tr></thead>
+        <tbody>
+        ${DB.users.map((u,i) => `<tr>
+          <td class="num mut">${i+1}</td>
+          <td><b>${esc(u.name)}</b></td>
+          <td class="mono">${esc(u.username)}</td>
+          <td class="mono mut">${esc(u.pass)}</td>
+          <td>${roleTag(u.role)}</td>
+          <td>${u.active ? '<span class="badge b-ok">فعّال</span>' : '<span class="badge b-bad">موقوف</span>'}</td>
+          <td><div class="row-actions">
+            ${canEditUsers && u.id !== USER.id && u.role !== 'admin' ? '<button class="btn btn-sm" data-edit-user="' + u.id + '">✏️</button>' : ''}
+            ${canEditUsers && u.id !== USER.id && u.role !== 'admin' ? '<button class="btn btn-sm btn-danger" data-del-user="' + u.id + '">🗑</button>' : ''}
+            ${u.id === USER.id ? '<span class="badge b-acc">حسابك الحالي</span>' : ''}
+            ${u.role === 'admin' && u.id !== USER.id ? '<span class="badge b-mut">محفوظ</span>' : ''}
+          </div></td>
+        </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h3>🧍 حسابات الأعضاء (دخول التطبيق)</h3>
+      <div class="toolbar"><span class="sp"></span>
+      <span class="mut small">الدخول برقم التليفون + كلمة المرور</span></div></div>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>#</th><th>اسم العضو</th><th>رقم التليفون</th><th>كلمة المرور</th><th>رقم العضوية</th><th>الحالة</th><th></th></tr></thead>
+        <tbody>
+        ${memberAccounts().length ? memberAccounts().map((a,i) => `
+          <tr>
+            <td class="num mut">${i+1}</td>
+            <td><b>${esc(a.name || '—')}</b></td>
+            <td class="mono" dir="ltr">${esc(a.phone)}</td>
+            <td class="mono mut">${esc(a.pass)}</td>
+            <td class="mono">${esc(a.memberId || '—')}</td>
+            <td>${a.active ? '<span class="badge b-ok">فعّال</span>' : '<span class="badge b-bad">موقوف</span>'}</td>
+            <td><div class="row-actions">
+              <button class="btn btn-sm" data-acc-edit="${a.id}">✏️</button>
+              <button class="btn btn-sm btn-danger" data-acc-del="${a.id}">🗑</button>
+            </div></td>
+          </tr>`).join('')
+          : '<tr><td colspan="7" class="empty"><div class="e-ico">🧍</div>لا توجد حسابات أعضاء بعد — أنشئ حسابًا من زر «حساب الدخول» داخل بيانات أي عضو.</td></tr>'}
+        </tbody>
+      </table>
+    </div>
+    <div class="panel-body" style="border-top:1px solid var(--line)">
+      <div class="small mut">لإنشاء حساب: افتح صف العضو من شاشة «الأعضاء» ← 👁 ← 🔑 حساب الدخول.</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h3>🧭 مصفوفة الصلاحيات</h3>
+      <div class="toolbar"><span class="sp"></span>
+        <span class="mut small">التغييرات تُحفظ تلقائيًا</span>
+        ${canEditUsers ? '<button class="btn btn-sm" id="btnResetPerms">↺ استعادة الافتراضي</button>' : ''}
+      </div></div>
+    <div class="tbl-wrap">
+      <table class="matrix">
+        <thead><tr><th style="text-align:right">القسم / الصلاحية</th>
+          ${Object.keys(DB.roles).map(rid => '<th>' + esc(DB.roles[rid].label) + (DB.roles[rid].locked?' 🔒':'') + '</th>').join('')}
+        </tr></thead>
+        <tbody>${matrix}</tbody>
+      </table>
+    </div>
+    <div class="panel-body" style="border-top:1px solid var(--line)">
+      <div class="small mut">ملاحظة: دور مدير النظام (admin) دائماً يملك كل الصلاحيات ولا يمكن تعطيله.
+        أي تغيير هنا ينعكس فوراً على قائمة المستخدمين الأقسام المتاحة لهم.</div>
+    </div>
+  </div>`;
+};
+
+AFTER.users = function(){
+  const a = $('#btnAddUser'); if (a) a.addEventListener('click', () => openUserForm(null));
+  $$('[data-edit-user]').forEach(b => b.addEventListener('click', () => openUserForm(Number(b.dataset.editUser))));
+  $$('[data-del-user]').forEach(b => b.addEventListener('click', () => {
+    const id = Number(b.dataset.delUser);
+    const u = DB.users.find(x => x.id === id);
+    if (!u || !confirm('حذف المستخدم "' + u.name + '"؟')) return;
+    DB.users = DB.users.filter(x => x.id !== id);
+    saveDB(); render(); toast('تم حذف المستخدم');
+  }));
+
+  $$('.matrix input[type=checkbox]').forEach(cb => cb.addEventListener('change', () => {
+    const rid = cb.dataset.role, mod = cb.dataset.mod, code = codeOf(cb.dataset.perm);
+    const rec = DB.roles[rid];
+    if (!rec || rec.locked) return;
+    let s = (rec.perms && rec.perms[mod]) || '';
+    if (cb.checked){ if (s.indexOf(code) < 0) s += code; }
+    else { s = s.split('').filter(c => c !== code).join(''); }
+    if (!rec.perms) rec.perms = {};
+    rec.perms[mod] = s;
+    saveDB();
+    cb.closest('.chk').classList.toggle('on', cb.checked);
+    renderNav();
+    toast('تم تحديث صلاحيات ' + rec.label);
+  }));
+
+  const r = $('#btnResetPerms'); if (r) r.addEventListener('click', () => {
+    if (!confirm('استعادة الصلاحيات الافتراضية؟')) return;
+    DB.roles = JSON.parse(JSON.stringify(DEFAULT_ROLES));
+    saveDB(); render(); renderNav(); toast('تمت الاستعادة');
+  });
+
+  $$('[data-acc-edit]').forEach(b => b.addEventListener('click', () => {
+    const acc = memberAccounts().find(a => String(a.id) === String(b.dataset.accEdit));
+    if (!acc) return;
+    const body = `
+      <form id="modalForm" class="form-grid">
+        <label class="field"><span>اسم العضو</span><input name="name" value="${esc(acc.name||'')}"></label>
+        <label class="field"><span>رقم التليفون</span><input name="phone" dir="ltr" value="${esc(acc.phone)}"></label>
+        <label class="field"><span>كلمة المرور</span><input name="pass" dir="ltr" value="${esc(acc.pass)}"></label>
+        <label class="field"><span>رقم العضوية</span><input name="memberId" value="${esc(acc.memberId||'')}"></label>
+        <label class="field full"><span class="chk" style="width:fit-content">
+          <input type="checkbox" name="active" ${acc.active?'checked':''}> الحساب فعّال</span></label>
+      </form>`;
+    openModal('تعديل حساب عضو', body,
+      '<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-accent" id="saveAccEdit">💾 حفظ</button>');
+    $('#saveAccEdit').addEventListener('click', () => {
+      const f = $('#modalForm');
+      if (f.pass.value.length < 4){ toast('كلمة المرور 4 أرقام على الأقل', 'err'); return; }
+      acc.name = f.name.value.trim();
+      acc.phone = normPhone(f.phone.value);
+      acc.pass = f.pass.value;
+      acc.memberId = f.memberId.value.trim();
+      acc.active = f.active.checked;
+      saveDB(); closeModal(); render(); toast('تم تحديث الحساب');
+    });
+  }));
+  $$('[data-acc-del]').forEach(b => b.addEventListener('click', () => {
+    const id = String(b.dataset.accDel);
+    if (!confirm('حذف حساب العضو؟')) return;
+    DB.accounts = memberAccounts().filter(a => String(a.id) !== id);
+    saveDB(); render(); toast('تم حذف الحساب');
+  }));
+};
+
+function openUserForm(id){
+  const u = id ? DB.users.find(x => x.id === id) : null;
+  const body = `
+  <form id="modalForm" class="form-grid">
+    <label class="field"><span>الاسم *</span><input name="name" value="${u?esc(u.name):''}" required></label>
+    <label class="field"><span>اسم المستخدم *</span><input name="username" dir="ltr" value="${u?esc(u.username):''}" required></label>
+    <label class="field"><span>كلمة المرور *</span><input name="pass" dir="ltr" value="${u?esc(u.pass):''}" required></label>
+    <label class="field"><span>الدور</span>
+      <select name="role">${Object.keys(DB.roles).map(r => '<option value="' + r + '"' + (u && u.role===r?' selected':'') + '>' + esc(DB.roles[r].label) + '</option>').join('')}</select></label>
+    <label class="field full"><span class="chk" style="width:fit-content">
+      <input type="checkbox" name="active" ${(!u||u.active)?'checked':''}> الحساب فعّال</span></label>
+    <div class="full notice">الصلاحية النهائية تُحدَّد من مصفوفة الصلاحيات أعلاه حسب الدور المختار.</div>
+  </form>`;
+  openModal(u ? 'تعديل مستخدم' : 'إضافة مستخدم', body,
+    '<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-accent" id="saveUser">💾 حفظ</button>');
+  $('#saveUser').addEventListener('click', () => {
+    const f = $('#modalForm');
+    const name = f.name.value.trim(), username = f.username.value.trim(), pass = f.pass.value;
+    if (!name || !username || !pass){ toast('أكمل الحقول المطلوبة', 'err'); return; }
+    const dup = DB.users.find(x => x.username.toLowerCase() === username.toLowerCase() && (!u || x.id !== u.id));
+    if (dup){ toast('اسم المستخدم مستخدم بالفعل', 'err'); return; }
+    const rec = { name:name, username:username, pass:pass, role:f.role.value, active: f.active.checked };
+    if (u) Object.assign(u, rec);
+    else { rec.id = ++DB.seq.user || uid(); DB.users.push(rec); }
+    saveDB(); closeModal(); render(); toast('تم الحفظ');
+  });
+}
+
+/* =========================================================
+   الإعدادات
+========================================================= */
+PAGES.settings = function(){
+  const s = DB.settings;
+  return `
+  <div class="grid2">
+    <div class="panel">
+      <div class="panel-head"><h3>⚙️ بيانات الجيم</h3></div>
+      <div class="panel-body">
+        <form id="settingsForm" class="form-grid">
+          <label class="field full"><span>اسم الجيم</span><input name="gymName" value="${esc(s.gymName)}"></label>
+          <label class="field"><span>التليفون</span><input name="phone" value="${esc(s.phone||'')}" dir="ltr"></label>
+          <label class="field"><span>العملة</span><input name="currency" value="${esc(s.currency)}"></label>
+          <label class="field full"><span>العنوان</span><input name="address" value="${esc(s.address||'')}" dir="rtl"></label>
+          <label class="field"><span>مدة باقة الحصص (شهور)</span>
+            <input type="number" name="sessionMonths" min="1" max="24" value="${s.sessionMonths}"></label>
+          <label class="field"><span>تنبيه قبل الانتهاء بـ (يوم)</span>
+            <input type="number" name="expirySoonDays" min="1" max="120" value="${s.expirySoonDays}"></label>
+          <label class="field"><span>رقم الموسم</span><input type="number" name="seasonYear" value="${s.seasonYear}"></label>
+          <div class="full"><button type="button" class="btn btn-accent" id="saveSettings">💾 حفظ الإعدادات</button></div>
+        </form>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h3>💾 النسخ الاحتياطي والبيانات</h3></div>
+      <div class="panel-body" style="display:flex;flex-direction:column;gap:12px">
+        <div class="notice">البيانات محفوظة محليًا على هذا الجهاز (LocalStorage).
+          خذ نسخة احتياطية بانتظام حتى لا تفقد أي تعديل.</div>
+        <button class="btn btn-block btn-accent" id="btnInstallApp">📲 تثبيت التطبيق على الجهاز (هاتف / لابتوب)</button>
+        <button class="btn btn-block" id="btnBackup">⬇️ تصدير نسخة احتياطية (JSON)</button>
+        <label class="btn btn-block" style="cursor:pointer">⬆️ استيراد نسخة احتياطية
+          <input type="file" id="fileBackup" accept=".json" hidden></label>
+        <label class="btn btn-block" style="cursor:pointer">📥 استيراد ملف CSV للعملاء
+          <input type="file" id="fileCsv" accept=".csv" hidden></label>
+        <hr style="border-color:var(--line)">
+        <button class="btn btn-danger btn-block" id="btnReset">⚠️ إعادة تعيين كل البيانات</button>
+        <div class="stat-row">
+          <div class="stat-box"><div class="s-lb">الاشتراكات</div><div class="s-vl mono">${fmt(DB.transactions.length)}</div></div>
+          <div class="stat-box"><div class="s-lb">المصروفات</div><div class="s-vl mono">${fmt(DB.expenses.length)}</div></div>
+          <div class="stat-box"><div class="s-lb">الحضور</div><div class="s-vl mono">${fmt(DB.attendance.length)}</div></div>
+          <div class="stat-box"><div class="s-lb">المستخدمون</div><div class="s-vl mono">${fmt(DB.users.length)}</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h3>ℹ️ عن النظام</h3></div>
+    <div class="panel-body small mut" style="line-height:2">
+      نظام إدارة الجيم — نسخة 1.0 · يشمل: لوحة تحكم، أعضاء، اشتراكات، حضور، مدربون وأقسام، مدفوعات، مصروفات،
+      تقارير، مستخدمون وصلاحيات، إعدادات.<br>
+      بيانات الأعضاء مُستوردة من ملف <b>Gym_October_Sales_Final.xlsx</b> (مبيعات شهر 10 و11 و12)
+      بعد مطابقة إجمالياتها مع ملخص الشيت في الأرقام الثلاثة.
+    </div>
+  </div>`;
+};
+
+AFTER.settings = function(){
+  $('#saveSettings').addEventListener('click', () => {
+    const f = $('#settingsForm');
+    DB.settings.gymName = f.gymName.value.trim() || 'الجيم';
+    DB.settings.phone = f.phone.value.trim();
+    DB.settings.currency = f.currency.value.trim() || 'ج.م';
+    DB.settings.address = f.address.value.trim();
+    DB.settings.sessionMonths = Number(f.sessionMonths.value)||3;
+    DB.settings.expirySoonDays = Number(f.expirySoonDays.value)||15;
+    DB.settings.seasonYear = Number(f.seasonYear.value)||2026;
+    saveDB();
+    $('#gymName').textContent = DB.settings.gymName;
+    renderNav(); toast('تم حفظ الإعدادات');
+  });
+
+  $('#btnBackup').addEventListener('click', () => {
+    download('gym-backup-' + todayISO() + '.json', JSON.stringify(DB), 'application/json');
+    toast('تم تصدير النسخة الاحتياطية');
+  });
+
+  const ib = $('#btnInstallApp');
+  if (ib) ib.addEventListener('click', async () => {
+    if (installPrompt){
+      installPrompt.prompt();
+      try{ await installPrompt.userChoice; }catch(e){}
+      installPrompt = null;
+      return;
+    }
+    if (isIOS()){
+      toast('على آيفون: زر المشاركة ← «إضافة إلى الشاشة الرئيسية»', 'warn');
+    } else if (location.protocol === 'file:'){
+      toast('شغّل التطبيق عبر start-app.bat لتفعيل التثبيت', 'warn');
+    } else {
+      toast('استخدم قائمة المتصفح ← «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية»', 'warn');
+    }
+  });
+
+  $('#fileBackup').addEventListener('change', e => {
+    const f = e.target.files[0]; if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => {
+      try{
+        const db = JSON.parse(rd.result);
+        if (!db.users || !db.transactions) throw new Error('bad');
+        if (!confirm('استبدال كل البيانات الحالية بالنسخة المستوردة؟')) return;
+        DB = db; saveDB(); $('#gymName').textContent = DB.settings.gymName;
+        renderNav(); render(); toast('تم استيراد النسخة الاحتياطية');
+      }catch(err){ toast('ملف غير صالح', 'err'); }
+    };
+    rd.readAsText(f, 'utf-8');
+  });
+
+  $('#fileCsv').addEventListener('change', e => {
+    const f = e.target.files[0]; if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => { importCsvText(rd.result); };
+    rd.readAsText(f, 'utf-8');
+    e.target.value = '';
+  });
+
+  $('#btnReset').addEventListener('click', () => {
+    if (!confirm('سيتم حذف كل البيانات وإعادة النظام كما كان. متأكد؟')) return;
+    if (!confirm('تأكيد نهائي؟ لن يمكن التراجع.')) return;
+    resetDB(); $('#gymName').textContent = DB.settings.gymName;
+    PAGE = 'dashboard'; renderNav(); render(); toast('تمت إعادة التعيين');
+  });
+};
+
+/* =========================================================
+   CSV / Backup utilities
+========================================================= */
+function download(filename, text, mime){
+  const blob = new Blob(['\ufeff' + text], { type: (mime||'text/plain') + ';charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+}
+function csvCell(v){
+  const s = String(v == null ? '' : v);
+  return /[",\n]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s;
+}
+function toCsv(rows){ return rows.map(r => r.map(csvCell).join(',')).join('\r\n'); }
+
+function exportMembersCsv(){
+  const rows = [['الاسم','التليفون','رقم العضوية','الأقسام','عدد الاشتراكات','الإجمالي','المدفوع','المتبقي','أول اشتراك','آخر اشتراك','تاريخ الانتهاء','الحالة']];
+  buildMembers().forEach(m => rows.push([m.name, m.phone, m.memberNo, m.types.join(' | '), m.txCount,
+    m.total, m.paid, m.due, m.joinDate, m.lastDate, m.endDate, STATUS_META[m.status].label]));
+  download('members-' + todayISO() + '.csv', toCsv(rows), 'text/csv');
+  toast('تم تصدير الأعضاء');
+}
+function exportTxCsv(){
+  const rows = [['التاريخ','الاسم','التليفون','الباقة','النوع','الخصم','المبلغ','كاش','فيزا','انستا باي','فودافون كاش','المتبقي','الانتهاء','الشهر','حساب البيع','الكوتش','ملاحظات']];
+  monthTx(UI.txMonth === 'all' ? null : UI.txMonth).forEach(t => rows.push([
+    t.date, t.name, t.phone, t.duration, t.type, t.discount, t.amount, t.cash, t.visa, t.instapay,
+    t.vodafone, t.remaining, txEnd(t), MONTH_LABEL[t.month], t.accountSales, t.doneCoach, t.note]));
+  download('subscriptions-' + todayISO() + '.csv', toCsv(rows), 'text/csv');
+  toast('تم تصدير الاشتراكات');
+}
+function exportReportCsv(){
+  const rows = [['الشهر','عمليات','المبيعات','كاش','فيزا','انستا باي','فودافون كاش','المتبقي','المصروفات','صافي الربح']];
+  [10,11,12].forEach(m => {
+    const t = monthTx(m), e = monthEx(m);
+    const s = salesTotal(t), x = expensesTotal(e);
+    rows.push([MONTH_LABEL[m], t.length, s, sum(t,x=>x.cash), sum(t,x=>x.visa), sum(t,x=>x.instapay),
+      sum(t,x=>x.vodafone), sum(t,x=>x.remaining), x, s-x]);
+  });
+  download('report-' + todayISO() + '.csv', toCsv(rows), 'text/csv');
+  toast('تم تصدير التقرير');
+}
+
+const CSV_HEADERS = {
+  memberId:0, name:1, amount:2, duration:3, date:4, type:5, phone:6, discount:7, note:8,
+  accountSales:9, doneCoach:10, withCoach:11, rotation:12, feedback:13,
+  cash:14, visa:15, instapay:16, vodafone:17, remaining:18
+};
+
+function splitCsvLine(line){
+  const out = []; let cur = '', inQ = false;
+  for (let i = 0; i < line.length; i++){
+    const ch = line[i];
+    if (inQ){
+      if (ch === '"'){ if (line[i+1] === '"'){ cur += '"'; i++; } else inQ = false; }
+      else cur += ch;
+    } else {
+      if (ch === '"') inQ = true;
+      else if (ch === ','){ out.push(cur); cur = ''; }
+      else cur += ch;
+    }
+  }
+  out.push(cur);
+  return out;
+}
+function parseDateLoose(s){
+  s = String(s||'').trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (m) return m[3] + '-' + pad(m[2]) + '-' + pad(m[1]);
+  const n = Number(s);
+  if (n > 20000 && n < 80000){
+    const d = new Date(Date.UTC(1899, 11, 30) + n * 86400000);
+    return d.getUTCFullYear() + '-' + pad(d.getUTCMonth()+1) + '-' + pad(d.getUTCDate());
+  }
+  return null;
+}
+
+function importCsv(){ pickCsvFile(); }
+function pickCsvFile(){
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.csv,text/csv';
+  inp.onchange = () => {
+    const f = inp.files[0]; if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => importCsvText(rd.result);
+    rd.readAsText(f, 'utf-8');
+  };
+  inp.click();
+}
+
+function importCsvText(text){
+  const lines = String(text).replace(/\r/g,'').split('\n').filter(l => l.trim().length);
+  if (!lines.length){ toast('الملف فارغ', 'err'); return; }
+  let start = 0;
+  const first = splitCsvLine(lines[0]);
+  if (String(first[0]||'').replace(/\s/g,'').toUpperCase() === 'ID' || String(first[1]||'').indexOf('الاسم') >= 0) start = 1;
+
+  let added = 0;
+  for (let i = start; i < lines.length; i++){
+    const c = splitCsvLine(lines[i]);
+    const name = String(c[CSV_HEADERS.name]||'').trim();
+    const dateRaw = String(c[CSV_HEADERS.date]||'').trim();
+    if (!name || !dateRaw) continue;
+    if (name === 'الاسم') continue;
+    const num = k => { const v = Number(String(c[k]||'').replace(/[^\d.\-]/g,'')); return isNaN(v) ? 0 : v; };
+    const date = parseDateLoose(dateRaw);
+    if (!date) continue;
+    const dur = String(c[CSV_HEADERS.duration]||'').trim();
+    const months = getMonthsFrom(dur);
+    const rec = {
+      id: uid() + i, month: Number(String(date).split('-')[1]) || 12,
+      memberId: String(c[CSV_HEADERS.memberId]||'').trim(), name: normName(name),
+      amount: num(CSV_HEADERS.amount), duration: dur, date: date,
+      endDate: months != null ? addMonths(date, months) : null,
+      months: months, sessions: 0,
+      type: String(c[CSV_HEADERS.type]||'').trim(), phone: normPhone(c[CSV_HEADERS.phone]),
+      discount: String(c[CSV_HEADERS.discount]||'').trim(), note: String(c[CSV_HEADERS.note]||'').trim(),
+      accountSales: String(c[CSV_HEADERS.accountSales]||'').trim(),
+      doneCoach: String(c[CSV_HEADERS.doneCoach]||'').trim(),
+      withCoach: String(c[CSV_HEADERS.withCoach]||'').trim(),
+      rotation: String(c[CSV_HEADERS.rotation]||'').trim(),
+      feedback: String(c[CSV_HEADERS.feedback]||'').trim(),
+      cash: num(CSV_HEADERS.cash), visa: num(CSV_HEADERS.visa),
+      instapay: num(CSV_HEADERS.instapay), vodafone: num(CSV_HEADERS.vodafone),
+      remaining: num(CSV_HEADERS.remaining)
+    };
+    if (DB.transactions.some(x => x.name === rec.name && x.phone === rec.phone && x.date === rec.date && x.duration === rec.duration)) continue;
+    DB.transactions.push(rec);
+    added++;
+  }
+  if (added){
+    saveDB(); render(); renderNav();
+    toast('تم استيراد ' + fmt(added) + ' سجل بنجاح');
+  } else {
+    toast('لم يتم العثور على سجلات جديدة', 'warn');
+  }
+}
+
+/* =========================================================
+   الباركود + كارت العضوية
+========================================================= */
+const CODE39 = {
+  '0':'nnnwwnwnn','1':'wnnwnnnnw','2':'nnwwnnnnw','3':'wnwwnnnnn','4':'nnnwwnnnw',
+  '5':'wnnwwnnnn','6':'nnwwwnnnn','7':'nnnwnnwnw','8':'wnnwnnwnn','9':'nnwwnnwnn',
+  'A':'wnnnnwnnw','B':'nnwnnwnnw','C':'wnwnnwnnn','D':'nnnnwwnnw','E':'wnnnwwnnn',
+  'F':'nnwnwwnnn','G':'nnnnnwwnw','H':'wnnnnwwnn','I':'nnwnnwwnn','J':'nnnnwwwnn',
+  'K':'wnnnnnnww','L':'nnwnnnnww','M':'wnwnnnnwn','N':'nnnnwnnww','O':'wnnnwnnwn',
+  'P':'nnwnwnnwn','Q':'nnnnnnwww','R':'wnnnnnwwn','S':'nnwnnnwwn','T':'nnnnwnwwn',
+  'U':'wwnnnnnnw','V':'nwwnnnnnw','W':'wwwnnnnnn','X':'nwnnwnnnw','Y':'wwnnwnnnn',
+  'Z':'nwwnwnnnn','-':'nwnnnnwnw','.':'wwnnnnwnn',' ':'nwwnnnwnn','*':'nwnnwnwnn',
+  '$':'nwnwnwnnn','/':'nwnwnnnwn','+':'nwnnnwnwn','%':'nnnwnwnwn'
+};
+/* باركود Code39 على شكل SVG (يعمل على كل الأجهزة بدون إنترنت) */
+function barcodeSvg(text, opt){
+  opt = opt || {};
+  const unit = opt.unit || 2, h = opt.height || 64;
+  let data = String(text || '').toUpperCase().replace(/[^0-9A-Z\-. $/+%]/g, '');
+  if (!data) data = '0';
+  data = '*' + data + '*';
+  let x = 0, rects = '';
+  for (let i = 0; i < data.length; i++){
+    const pat = CODE39[data[i]] || CODE39['-'];
+    for (let j = 0; j < 9; j++){
+      const w = pat[j] === 'w' ? unit * 3 : unit;
+      if (j % 2 === 0) rects += '<rect x="' + x + '" y="0" width="' + w + '" height="' + h + '" fill="#0b1220"/>';
+      x += w;
+    }
+    if (i < data.length - 1) x += unit; /* فاصل بين الحروف */
+  }
+  const w = x + unit;
+  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + w + ' ' + h + '" ' +
+         'width="' + Math.min(w, opt.maxW || 420) + '" height="' + h + '" ' +
+         'preserveAspectRatio="xMidYMid meet" role="img" aria-label="barcode">' + rects + '</svg>';
+}
+function memberBarcodeValue(m){
+  return String(m.memberNo || m.phone || m.name || '').trim().toUpperCase();
+}
+function memberCardHtml(m){
+  const s = DB.settings;
+  return `
+  <div class="mcard">
+    <div class="mc-head">
+      <div>
+        <div class="mc-gym">${esc(s.gymName)}</div>
+        <div class="mc-sub">كارت عضوية · Member Card</div>
+      </div>
+      <div class="mc-logo">🏋️</div>
+    </div>
+    <div class="mc-body">
+      <div class="mc-avatar">${esc((m.name||'?').charAt(0))}</div>
+      <div class="mc-info">
+        <div class="mc-name">${esc(m.name)}</div>
+        <div class="mc-line"><span>رقم العضوية</span><b class="mono">${esc(m.memberNo || '—')}</b></div>
+        <div class="mc-line"><span>التليفون</span><b class="mono" dir="ltr">${esc(m.phone || '—')}</b></div>
+        <div class="mc-line"><span>تاريخ الانتهاء</span><b>${m.endDate ? fmtDate(m.endDate) : '—'}</b></div>
+        <div class="mc-line"><span>الحالة</span><span class="badge ${STATUS_META[m.status].cls}">${STATUS_META[m.status].label}</span></div>
+      </div>
+    </div>
+    <div class="mc-bar">${barcodeSvg(memberBarcodeValue(m))}</div>
+    <div class="mc-code mono" dir="ltr">${esc(memberBarcodeValue(m))}</div>
+    <div class="mc-foot">${esc(s.phone ? '📞 ' + s.phone : '')} ${s.address ? ' · 📍 ' + esc(s.address) : ''}</div>
+  </div>`;
+}
+function showMemberCard(key){
+  const m = findMember(key);
+  if (!m) return;
+  openModal('🎫 كارت العضوية — ' + m.name, memberCardHtml(m),
+    '<button class="btn" onclick="closeModal()">إغلاق</button>' +
+    '<button class="btn btn-accent" id="printCard">🖨 طباعة الكارت</button>');
+  const p = $('#printCard');
+  if (p) p.addEventListener('click', () => printMemberCard(m));
+}
+function printMemberCard(m){
+  const w = window.open('', '_blank');
+  if (!w){ toast('اسمح بالنافذة المنبثقة للطباعة', 'err'); return; }
+  w.document.write('<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>كارت ' +
+    esc(m.name) + '</title><style>body{font-family:Tahoma,Arial,sans-serif;display:flex;gap:14px;' +
+    'justify-content:center;padding:30px;background:#f3f4f6}.mcard{width:340px;background:#0f1826;' +
+    'color:#e9f0ff;border-radius:16px;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.25);' +
+    'padding:16px}.mc-head{display:flex;justify-content:space-between;align-items:center}' +
+    '.mc-gym{font-weight:800;font-size:17px;color:#ff9a45}.mc-sub{font-size:11px;opacity:.7}' +
+    '.mc-body{display:flex;gap:12px;margin-top:14px}.mc-avatar{width:56px;height:56px;border-radius:14px;' +
+    'background:#ff7a1a;color:#122;display:flex;align-items:center;justify-content:center;font-size:26px;' +
+    'font-weight:800}.mc-info{flex:1;font-size:13px}.mc-name{font-size:17px;font-weight:800;margin-bottom:6px}' +
+    '.mc-line{display:flex;justify-content:space-between;padding:2px 0;opacity:.92}' +
+    '.mc-bar{margin-top:14px;background:#fff;padding:8px;border-radius:8px;text-align:center}' +
+    '.mc-code{text-align:center;letter-spacing:2px;font-size:13px;margin-top:6px}' +
+    '.mc-foot{font-size:11px;opacity:.7;margin-top:8px;text-align:center}' +
+    '@media print{body{padding:0;background:#fff}}</style></head><body>' +
+    memberCardHtml(m) + '</body></html>');
+  w.document.close();
+  setTimeout(() => { try{ w.focus(); w.print(); }catch(e){} }, 350);
+}
+
+/* =========================================================
+   الإشعارات والتنبيهات (للإدارة)
+========================================================= */
+function allNotifs(){ return DB.notifications || (DB.notifications = []); }
+function pushNotification(title, body, to){
+  allNotifs().push({ id: uid(), title: String(title||'').trim(), body: String(body||'').trim(),
+    to: to || 'all', at: new Date().toISOString(), seenBy: [] });
+  saveDB();
+}
+function intlPhone(p){
+  p = normPhone(p);
+  if (!p) return null;
+  if (p[0] === '0') return '2' + p;                 /* 010... -> 2010... */
+  if (p.length === 10 && p[0] === '1') return '20' + p; /* 100... -> 20100... */
+  if (p[0] !== '2') return '20' + p;
+  return p;
+}
+function waLink(phone, text){
+  const p = intlPhone(phone);
+  if (!p) return null;
+  return 'https://wa.me/' + p + (text ? '?text=' + encodeURIComponent(text) : '');
+}
+function smsLink(phone, text){
+  let p = normPhone(phone);
+  if (!p) return null;
+  if (p.length === 10 && p[0] === '1') p = '0' + p;
+  return 'sms:' + p + (text ? '?body=' + encodeURIComponent(text) : '');
+}
+function mailLink(to, subject, body){
+  return 'mailto:' + encodeURIComponent(to || '') +
+    '?subject=' + encodeURIComponent(subject || '') + '&body=' + encodeURIComponent(body || '');
+}
+
+PAGES.notifications = function(){
+  const soon = buildMembers().filter(m => m.status === 'soon')
+    .sort((a,b) => (a.endDate||'').localeCompare(b.endDate||''));
+  const expired = buildMembers().filter(m => m.status === 'expired');
+  const list = allNotifs().slice().sort((a,b) => String(b.at).localeCompare(String(a.at)));
+
+  const targetOpts = ['<option value="all">📢 كل الأعضاء</option>'].concat(
+    buildMembers().filter(m => m.phone).slice(0, 400).map(m =>
+      '<option value="' + esc(m.phone) + '">' + esc(m.name) + ' — ' + esc(m.phone) + '</option>')).join('');
+
+  return `
+  <div class="grid2">
+    <div class="panel">
+      <div class="panel-head"><h3>📤 إرسال تنبيه</h3></div>
+      <div class="panel-body">
+        <form id="notifForm" class="form-grid">
+          <label class="field full"><span>المستلم</span>
+            <select name="to">${targetOpts}</select></label>
+          <label class="field full"><span>عنوان التنبيه *</span>
+            <input name="title" placeholder="مثال: اشتراكك قارب على الانتهاء" required></label>
+          <label class="field full"><span>نص التنبيه *</span>
+            <textarea name="body" rows="4" placeholder="اكتب رسالة التنبيه هنا..." required></textarea></label>
+          <div class="full" style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-accent" id="btnSendInternal">💾 حفظ داخل التطبيق</button>
+            <button type="button" class="btn btn-wa" id="btnSendWa">💬 واتساب</button>
+            <button type="button" class="btn" id="btnSendMail">📧 إيميل</button>
+            <button type="button" class="btn" id="btnSendSms">✉️ رسالة نصية</button>
+          </div>
+          <div class="full small mut">زر «حفظ داخل التطبيق» يضع التنبيه في إشعارات العضو فورًا.
+            أزرار واتساب/إيميل/رسالة تفتح رسالة جاهزة للإرسال لتفادي أي رسوم خدمة.</div>
+        </form>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h3>⏳ تنبيهات تلقائية جاهزة</h3></div>
+      <div class="panel-body" style="padding:0;max-height:420px;overflow:auto">
+        ${soon.length ? soon.map(m => `
+          <div class="list-row">
+            <div class="avatar" style="width:34px;height:34px;font-size:14px">${esc((m.name||'?').charAt(0))}</div>
+            <div class="lr-main">
+              <div class="lr-title">${esc(m.name)}</div>
+              <div class="lr-sub">${esc(m.phone||'بدون تليفون')} · ينتهي ${fmtDate(m.endDate)}</div>
+            </div>
+            <span class="badge b-warn">${daysBetween(todayISO(), m.endDate)} يوم</span>
+            <a class="btn btn-sm btn-wa" target="_blank" rel="noopener" href="${waLink(m.phone,
+              'عزيزنا ' + m.name + '، اشتراكك في ' + DB.settings.gymName + ' ينتهي بتاريخ ' + fmtDate(m.endDate) + ' — نرجو التجديد.') || '#'}">💬</a>
+          </div>`).join('')
+          : '<div class="empty"><div class="e-ico">🎉</div>لا توجد اشتراكات قاربة على الانتهاء</div>'}
+        ${expired.length ? '<div class="list-row" style="background:rgba(239,68,68,.08)"><div class="lr-main"><div class="lr-title">👥 ' + fmt(expired.length) + ' عضو منتهي الاشتراك</div><div class="lr-sub">يمكنك إرسال تنبيه تجديد لهم من القائمة أعلاه</div></div></div>' : ''}
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h3>🗂 سجل الإشعارات <span class="mut small">(${fmt(list.length)})</span></h3></div>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>التاريخ</th><th>المستلم</th><th>العنوان</th><th>النص</th><th>إجراءات</th></tr></thead>
+        <tbody>
+        ${list.length ? list.map(n => {
+          const mem = n.to === 'all' ? null : buildMembers().find(m => canonPhone(m.phone) === canonPhone(n.to));
+          const target = n.to === 'all' ? '📢 كل الأعضاء' : esc((mem ? mem.name : '') + ' · ' + n.to);
+          const seen = n.to === 'all' ? allMembersSeen(n) : 0;
+          return `<tr>
+            <td class="nowrap small">${new Date(n.at).toLocaleString('en-GB')}</td>
+            <td class="nowrap">${target}${n.to !== 'all' ? '<div class="small mut">' + fmt(seen) + ' مشاهدة</div>' : ''}</td>
+            <td><b>${esc(n.title)}</b></td>
+            <td class="small">${esc(n.body)}</td>
+            <td><div class="row-actions">
+              ${n.to !== 'all' ? `
+                <a class="btn btn-sm btn-wa" target="_blank" rel="noopener" href="${waLink(n.to, n.title + '\n' + n.body) || '#'}">💬</a>
+                <a class="btn btn-sm" href="${mailLink((mem && mem.email) || '', n.title, n.body)}">📧</a>
+                <a class="btn btn-sm" href="${smsLink(n.to, n.title + '\n' + n.body) || '#'}">✉️</a>` :
+                '<span class="badge b-mut">لكل الأعضاء</span>'}
+              <button class="btn btn-sm btn-danger" data-del-notif="${n.id}">🗑</button>
+            </div></td>
+          </tr>`;
+        }).join('') : noRow(5)}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+};
+function allMembersSeen(n){
+  if (!n.seenBy) return 0;
+  return n.seenBy.length;
+}
+
+AFTER.notifications = function(){
+  const get = () => {
+    const f = $('#notifForm');
+    return { to: f.to.value, title: f.title.value.trim(), body: f.body.value.trim() };
+  };
+  const need = d => { if (!d.title || !d.body){ toast('اكتب العنوان والنص', 'err'); return false; } return true; };
+
+  const si = $('#btnSendInternal'); if (si) si.addEventListener('click', () => {
+    const d = get(); if (!need(d)) return;
+    pushNotification(d.title, d.body, d.to);
+    render(); toast('تم حفظ التنبيه داخل التطبيق');
+  });
+  const sw = $('#btnSendWa'); if (sw) sw.addEventListener('click', () => {
+    const d = get(); if (!need(d)) return;
+    pushNotification(d.title, d.body, d.to);
+    const link = d.to === 'all' ? null : waLink(d.to, d.title + '\n' + d.body);
+    if (link) window.open(link, '_blank', 'noopener');
+    else toast('تم الحفظ — اختر عضوًا محددًا لإرسال واتساب', 'warn');
+    render();
+  });
+  const sm = $('#btnSendMail'); if (sm) sm.addEventListener('click', () => {
+    const d = get(); if (!need(d)) return;
+    pushNotification(d.title, d.body, d.to);
+    if (d.to !== 'all'){
+      const mem = buildMembers().find(m => canonPhone(m.phone) === canonPhone(d.to));
+      window.open(mailLink((mem && mem.email) || '', d.title, d.body), '_blank');
+    }
+    render(); toast('تم الحفظ');
+  });
+  const ss = $('#btnSendSms'); if (ss) ss.addEventListener('click', () => {
+    const d = get(); if (!need(d)) return;
+    pushNotification(d.title, d.body, d.to);
+    const link = d.to === 'all' ? null : smsLink(d.to, d.title + '\n' + d.body);
+    if (link) window.open(link, '_blank');
+    else toast('تم الحفظ — اختر عضوًا محددًا لإرسال رسالة', 'warn');
+    render();
+  });
+
+  $$('[data-del-notif]').forEach(b => b.addEventListener('click', () => {
+    DB.notifications = allNotifs().filter(n => String(n.id) !== String(b.dataset.delNotif));
+    saveDB(); render(); toast('تم حذف الإشعار');
+  }));
+};
+
+/* =========================================================
+   بوابة العضو (حساب العميل)
+========================================================= */
+function currentMemberRecord(){
+  if (!isMember()) return null;
+  const phone = canonPhone(USER.phone), no = USER.memberId;
+  const list = buildMembers();
+  return list.find(m => canonPhone(m.phone) === phone) ||
+         (no ? list.find(m => String(m.memberNo) === String(no)) : null) || null;
+}
+function memberNotifs(){
+  if (!isMember()) return [];
+  const phone = canonPhone(USER.phone);
+  return allNotifs()
+    .filter(n => n.to === 'all' || canonPhone(n.to) === phone)
+    .slice().sort((a,b) => String(b.at).localeCompare(String(a.at)))
+    .map(n => Object.assign({}, n, { unread: (n.seenBy || []).indexOf(phone) < 0 }));
+}
+function portalNoAccess(){
+  return '<div class="access-denied"><div class="ad-ico">🧍</div>' +
+    '<h3>لم يتم ربط حسابك بسجل عضو</h3>' +
+    '<p class="mut">تواصل مع الاستقبال لربط رقم تليفونك ببيانات عضويتك.</p></div>';
+}
+
+PAGES.portal = function(){
+  const m = currentMemberRecord();
+  if (!m) return portalNoAccess();
+  const days = m.endDate ? daysBetween(todayISO(), m.endDate) : null;
+  const txs = DB.transactions.filter(t => memberKey(t) === m.key)
+    .sort((a,b) => (b.date||'').localeCompare(a.date||''));
+  const notifs = memberNotifs();
+
+  return `
+  <div class="panel hero-member">
+    <div class="panel-body" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+      <div class="avatar" style="width:64px;height:64px;font-size:26px">${esc((m.name||'?').charAt(0))}</div>
+      <div style="flex:1;min-width:200px">
+        <div style="font-size:21px;font-weight:800">أهلاً ${esc(m.name)} 👋</div>
+        <div class="mut small">رقم العضوية ${esc(m.memberNo || '—')} · ${esc(m.phone || '')}</div>
+      </div>
+      <span class="badge ${STATUS_META[m.status].cls}" style="font-size:14px">${STATUS_META[m.status].label}</span>
+    </div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi"><span class="k-ico">📅</span><div class="k-lb">تاريخ الانتهاء</div>
+      <div class="k-vl mono">${m.endDate ? fmtDate(m.endDate) : '—'}</div></div>
+    <div class="kpi ${days != null && days <= DB.settings.expirySoonDays ? 'k-yellow' : 'k-green'}">
+      <span class="k-ico">⏳</span><div class="k-lb">المتبقي</div>
+      <div class="k-vl mono">${days == null ? '—' : (days >= 0 ? days + ' يوم' : 'منتهٍ')}</div></div>
+    <div class="kpi k-blue"><span class="k-ico">🎫</span><div class="k-lb">عدد الاشتراكات</div>
+      <div class="k-vl mono">${m.txCount}</div></div>
+    <div class="kpi k-purple"><span class="k-ico">💰</span><div class="k-lb">إجمالي المدفوع</div>
+      <div class="k-vl mono">${fmt(m.paid)}</div></div>
+    <div class="kpi ${m.due > 0 ? 'k-red' : ''}"><span class="k-ico">⏰</span><div class="k-lb">المتبقي عليك</div>
+      <div class="k-vl mono">${fmt(m.due)}</div></div>
+  </div>
+
+  <div class="grid2">
+    <div class="panel">
+      <div class="panel-head"><h3>🧾 آخر إشعاراتك</h3>
+        <button class="btn btn-sm" data-go="portalNotif">عرض الكل</button></div>
+      <div class="panel-body" style="padding:0">
+        ${notifs.length ? notifs.slice(0,5).map(n => `
+          <div class="list-row">
+            <div class="lr-main">
+              <div class="lr-title">${n.unread ? '🔵 ' : ''}${esc(n.title)}</div>
+              <div class="lr-sub">${esc(n.body)}</div>
+            </div>
+            <span class="small mut nowrap">${new Date(n.at).toLocaleDateString('en-GB')}</span>
+          </div>`).join('')
+          : '<div class="empty"><div class="e-ico">📭</div>لا توجد إشعارات بعد</div>'}
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h3>🏷 باقاتي</h3>
+        <button class="btn btn-sm" data-go="portalCard">الكارت</button></div>
+      <div class="panel-body">
+        ${m.packages.length ? m.packages.map(p => '<span class="chip">' + esc(p) + '</span>').join(' ') : '<span class="mut small">—</span>'}
+        <div style="margin-top:10px">${m.types.map(typeBadge).join(' ')}</div>
+        ${m.coaches.length ? '<div class="small mut" style="margin-top:10px">كوتشي: ' + esc(m.coaches.join('، ')) + '</div>' : ''}
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h3>📜 سجل اشتراكاتي</h3></div>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>التاريخ</th><th>الباقة</th><th class="num">المبلغ</th><th class="num">المدفوع</th><th class="num">المتبقي</th><th>الانتهاء</th></tr></thead>
+        <tbody>${txs.length ? txs.map(t => `<tr>
+          <td class="nowrap">${fmtDate(t.date)}</td>
+          <td>${esc(t.duration || '—')}</td>
+          <td class="num">${fmt(t.amount)}</td>
+          <td class="num" style="color:#7ef0a8">${fmt(txPaid(t))}</td>
+          <td class="num" style="color:${Number(t.remaining) > 0 ? '#ff9d9d' : '#8ea0bd'}">${fmt(t.remaining)}</td>
+          <td class="nowrap">${txEnd(t) ? fmtDate(txEnd(t)) : '—'}</td>
+        </tr>`).join('') : noRow(6)}</tbody>
+      </table>
+    </div>
+  </div>`;
+};
+
+PAGES.portalNotif = function(){
+  const list = memberNotifs();
+  const phone = USER.phone;
+  allNotifs().forEach(n => {
+    if (n.to === 'all' || normPhone(n.to) === normPhone(phone)){
+      if (!n.seenBy) n.seenBy = [];
+      if (n.seenBy.indexOf(phone) < 0) n.seenBy.push(phone);
+    }
+  });
+  saveDB();
+
+  return `
+  <div class="panel">
+    <div class="panel-head"><h3>🔔 إشعاراتي</h3>
+      <button class="btn btn-sm" id="btnClearNotif">مسح الكل</button></div>
+    <div class="panel-body" style="padding:0">
+      ${list.length ? list.map(n => `
+        <div class="list-row">
+          <div class="lr-main">
+            <div class="lr-title">${esc(n.title)}</div>
+            <div class="lr-sub">${esc(n.body)}</div>
+            <div class="small mut" style="margin-top:4px">${new Date(n.at).toLocaleString('en-GB')}</div>
+          </div>
+          ${n.to !== 'all' ? '<div class="row-actions">' +
+            '<a class="btn btn-sm btn-wa" target="_blank" rel="noopener" href="' + (waLink(DB.settings.phone, n.title + '\n' + n.body) || '#') + '">💬 رد</a></div>' : ''}
+        </div>`).join('')
+        : '<div class="empty"><div class="e-ico">📭</div>لا توجد إشعارات</div>'}
+    </div>
+  </div>`;
+};
+AFTER.portalNotif = function(){
+  const b = $('#btnClearNotif'); if (!b) return;
+  b.addEventListener('click', () => {
+    const phone = USER.phone;
+    allNotifs().forEach(n => {
+      if (n.to === phone && !n.seenBy) n.seenBy = [];
+    });
+    DB.notifications = allNotifs().filter(n => n.to !== phone);
+    saveDB(); render(); renderNav(); toast('تم مسح إشعاراتك');
+  });
+};
+
+PAGES.portalCard = function(){
+  const m = currentMemberRecord();
+  if (!m) return portalNoAccess();
+  return `
+  <div class="notice">🎫 اعرض هذا الكارت على الاستقبال عند الدخول، أو اطبعه واحمله معك.
+    يمكنك أيضاً البحث برقم العضوية في شريط البحث بالتطبيق.</div>
+  <div class="card-holder">${memberCardHtml(m)}</div>
+  <div style="text-align:center;margin-top:14px">
+    <button class="btn btn-accent" id="btnPrintMyCard">🖨 طباعة الكارت</button>
+    <button class="btn" id="btnDownloadMyCard">⬇️ تصدير كصورة (طباعة PDF)</button>
+  </div>`;
+};
+AFTER.portalCard = function(){
+  const m = currentMemberRecord(); if (!m) return;
+  const p = $('#btnPrintMyCard'); if (p) p.addEventListener('click', () => printMemberCard(m));
+  const d = $('#btnDownloadMyCard'); if (d) d.addEventListener('click', () => printMemberCard(m));
+};
+
+PAGES.portalProfile = function(){
+  const m = currentMemberRecord();
+  return `
+  <div class="grid2">
+    <div class="panel">
+      <div class="panel-head"><h3>👤 بياناتي</h3></div>
+      <div class="panel-body">
+        <div class="stat-row">
+          <div class="stat-box"><div class="s-lb">الاسم</div><div class="s-vl">${esc(USER.name || '—')}</div></div>
+          <div class="stat-box"><div class="s-lb">رقم التليفون</div><div class="s-vl mono" dir="ltr">${esc(USER.phone || '—')}</div></div>
+        </div>
+        <div class="stat-row" style="margin-top:10px">
+          <div class="stat-box"><div class="s-lb">رقم العضوية</div><div class="s-vl mono">${esc((m && m.memberNo) || USER.memberId || '—')}</div></div>
+          <div class="stat-box"><div class="s-lb">نوع الحساب</div><div class="s-vl">عضو</div></div>
+        </div>
+        <div class="notice" style="margin-top:14px">لتعديل بياناتك يرجى التواصل مع الاستقبال.</div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h3>🔑 تغيير كلمة المرور</h3></div>
+      <div class="panel-body">
+        <form id="pwForm" class="form-grid">
+          <label class="field full"><span>كلمة المرور الحالية</span><input type="password" name="old" dir="ltr" required></label>
+          <label class="field full"><span>كلمة المرور الجديدة (4 أرقام على الأقل)</span><input type="password" name="nw" dir="ltr" required></label>
+          <label class="field full"><span>تأكيد كلمة المرور الجديدة</span><input type="password" name="nw2" dir="ltr" required></label>
+          <div class="full"><button type="button" class="btn btn-accent" id="savePw">💾 حفظ كلمة المرور</button></div>
+        </form>
+      </div>
+    </div>
+  </div>`;
+};
+AFTER.portalProfile = function(){
+  const b = $('#savePw'); if (!b) return;
+  b.addEventListener('click', () => {
+    const f = $('#pwForm');
+    const acc = findAccountByPhone(USER.phone);
+    if (!acc){ toast('الحساب غير موجود', 'err'); return; }
+    if (f.old.value !== acc.pass){ toast('كلمة المرور الحالية غير صحيحة', 'err'); return; }
+    if (f.nw.value.length < 4){ toast('كلمة المرور 4 أرقام على الأقل', 'err'); return; }
+    if (f.nw.value !== f.nw2.value){ toast('كلمتا المرور غير متطابقتين', 'err'); return; }
+    acc.pass = f.nw.value;
+    saveDB(); toast('تم تغيير كلمة المرور');
+    f.reset();
+  });
+};
+
+/* =========================================================
+   مسح الباركود بالكاميرا
+========================================================= */
+function openScanner(onResult){
+  const body = `
+    <div class="notice">📷 وجّه الكاميرا نحو باركود الكارت (Code39) — أو اكتب الرقم يدويًا بالأسفل.</div>
+    <div id="reader" class="reader-box"></div>
+    <div class="form-grid" style="margin-top:12px">
+      <label class="field full"><span>إدخال يدوي (رقم العضوية أو التليفون)</span>
+        <input id="manualCode" dir="ltr" inputmode="numeric" placeholder="01xxxxxxxxx"></label>
+    </div>
+    <div id="scanMsg" class="small mut" style="margin-top:8px">جارٍ تشغيل الكاميرا...</div>`;
+  openModal('📷 مسح الباركود', body,
+    '<button class="btn" onclick="closeModal()">إغلاق</button>' +
+    '<button class="btn btn-accent" id="btnManualGo">بحث</button>');
+
+  const msg = $('#scanMsg');
+  const done = val => {
+    const v = String(val || '').trim();
+    if (!v) return;
+    closeModal();
+    onResult(v);
+  };
+  $('#btnManualGo').addEventListener('click', () => done($('#manualCode').value));
+
+  if (typeof Html5Qrcode === 'undefined'){
+    msg.textContent = 'مكتبة المسح غير متاحة — استخدم الإدخال اليدوي.';
+    return;
+  }
+  let scanner = null;
+  let stopped = false;
+  let timer = null;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (timer) clearTimeout(timer);
+    try{ if (scanner) scanner.stop().then(() => scanner.clear()).catch(() => {}); }catch(e){}
+  };
+  modalCleanup = stop;
+  scanner = new Html5Qrcode('reader');
+  const cfg = { fps: 10, qrbox: { width: 240, height: 160 }, aspectRatio: 1.5 };
+  timer = setTimeout(() => {
+    if (stopped) return;
+    if (!document.querySelector('#reader video')){
+      msg.innerHTML = 'لم يتم تشغيل الكاميرا (تأكد من منح الإذن أو من وجود كاميرا). ' +
+        'يمكنك استخدام <b>الإدخال اليدوي</b> بالأعلى — البحث يعمل برقم العضوية أو التليفون.';
+    }
+  }, 7000);
+  scanner.start({ facingMode: 'environment' }, cfg,
+    decoded => { stop(); closeModal(); onResult(decoded); },
+    () => {}
+  ).then(() => { if (!stopped) msg.textContent = 'الكاميرا تعمل — وجّهها للباركود.'; })
+   .catch(err => {
+     if (stopped) return;
+     msg.innerHTML = 'تعذّر تشغيل الكاميرا على هذا الجهاز (' + esc(String(err && err.message || err)) +
+       '). استخدم الإدخال اليدوي بالأعلى.';
+   });
+}
+
+function handleScanResult(code){
+  const v = String(code).trim();
+  const list = buildMembers();
+  let m = list.find(x => x.memberNo && String(x.memberNo).trim().toUpperCase() === v.toUpperCase());
+  if (!m) m = list.find(x => canonPhone(x.phone) && canonPhone(x.phone) === canonPhone(v));
+  if (!m) m = list.find(x => String(x.name).trim() === v);
+  if (m){
+    if (isMember()){ PAGE = 'portal'; renderNav(); render(); }
+    else if (can('members','view')) viewMember(m.key);
+    else toast('تم العثور على العضو لكن ليس لديك صلاحية عرض البيانات', 'err');
+    return;
+  }
+  toast('لم يتم العثور على عضو بهذا الرقم: ' + v, 'err');
+}
+
+/* =========================================================
+   Global events + init
+========================================================= */
+let installPrompt = null;
+function isIOS(){ return /iphone|ipad|ipod/i.test(navigator.userAgent); }
+
+function wireGlobal(){
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; });
+  $('#nav').addEventListener('click', e => {
+    const it = e.target.closest('[data-page]');
+    if (it) go(it.dataset.page);
+  });
+  document.addEventListener('click', e => {
+    const g = e.target.closest('[data-go]');
+    if (g) go(g.dataset.go);
+  });
+
+  $('#menuBtn').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
+  $('#logoutBtn').addEventListener('click', logout);
+  $('#modalClose').addEventListener('click', closeModal);
+  $('#modalWrap').addEventListener('click', e => { if (e.target.id === 'modalWrap') closeModal(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+
+  const gs = $('#globalSearch');
+  gs.addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    const q = gs.value.trim();
+    if (!q) return;
+    UI.memberQuery = q;
+    if (can('members','view')) go('members');
+    else toast('ليس لديك صلاحية لعرض الأعضاء', 'err');
+    gs.value = '';
+  });
+
+  const sb = $('#scanBtn');
+  if (sb) sb.addEventListener('click', () => openScanner(handleScanResult));
+
+  $('#notifBtn').addEventListener('click', e => {
+    e.stopPropagation();
+    const pop = $('#notifPop');
+    if (isMember()){
+      const list = memberNotifs();
+      $('#notifBody').innerHTML =
+        '<div class="pop-head" style="padding:10px 14px;border-bottom:1px solid var(--line)">إشعاراتي</div>' +
+        (list.length ? list.slice(0,12).map(n =>
+          '<div class="pop-item"><span>' + (n.unread ? '🔵' : '🔔') + '</span><div><b>' + esc(n.title) + '</b>' +
+          '<div class="small mut">' + esc(n.body) + '</div></div></div>').join('')
+          : '<div class="pop-item mut">لا توجد إشعارات 🎉</div>');
+      pop.classList.toggle('hidden');
+      return;
+    }
+    const soon = buildMembers().filter(m => m.status === 'soon')
+      .sort((a,b) => (a.endDate||'').localeCompare(b.endDate||''));
+    const exp = buildMembers().filter(m => m.status === 'expired').length;
+    $('#notifBody').innerHTML =
+      '<div class="pop-item"><span>⏳</span><div><b>' + fmt(soon.length) + '</b> اشتراك قارب على الانتهاء' +
+      (exp ? '<div class="small mut">' + fmt(exp) + ' عضو منتهي بالفعل</div>' : '') + '</div></div>' +
+      (soon.length ? soon.slice(0,10).map(m =>
+        '<div class="pop-item"><span>👤</span><div><b>' + esc(m.name) + '</b>' +
+        '<div class="small mut">' + fmtDate(m.endDate) + ' · باقي ' + daysBetween(todayISO(), m.endDate) + ' يوم</div></div></div>').join('')
+        : '<div class="pop-item mut">لا توجد تنبيهات 🎉</div>');
+    pop.classList.toggle('hidden');
+  });
+  document.addEventListener('click', e => {
+    const pop = $('#notifPop');
+    if (!pop.classList.contains('hidden') && !e.target.closest('#notifPop') && !e.target.closest('#notifBtn'))
+      pop.classList.add('hidden');
+  });
+
+  $('#loginForm').addEventListener('submit', e => {
+    e.preventDefault();
+    doLogin($('#username').value, $('#password').value);
+  });
+  $('#demoList').addEventListener('click', e => {
+    const r = e.target.closest('.demo-row');
+    if (!r) return;
+    $('#username').value = r.dataset.u;
+    $('#password').value = r.dataset.p;
+    doLogin(r.dataset.u, r.dataset.p);
+  });
+}
+
+function init(){
+  DB = loadDB();
+  renderDemoAccounts();
+  wireGlobal();
+
+  let session = null;
+  try{ session = localStorage.getItem(SESSION_KEY); }catch(e){}
+  if (session){
+    if (session.indexOf('member:') === 0){
+      const phone = session.slice(7);
+      const acc = findAccountByPhone(phone);
+      if (acc && acc.active){
+        USER = { kind:'member', username:normPhone(acc.phone), name:acc.name || 'عضو',
+                 phone:normPhone(acc.phone), memberId:acc.memberId || '', role:'member' };
+        enterApp();
+        return;
+      }
+    } else {
+      const u = DB.users.find(x => x.username === session && x.active);
+      if (u){ USER = u; enterApp(); return; }
+    }
+    try{ localStorage.removeItem(SESSION_KEY); }catch(e){}
+  }
+}
+
+init();
+

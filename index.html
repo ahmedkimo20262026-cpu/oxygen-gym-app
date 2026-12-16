@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>نظام إدارة الجيم</title>
+<meta name="theme-color" content="#0b1220">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="إدارة الجيم">
+<meta name="description" content="نظام متكامل لإدارة الأعضاء والاشتراكات والمدفوعات والمصروفات والتقارير">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ===================== LOGIN ===================== -->
+<div id="loginScreen" class="login-wrap">
+  <div class="login-card">
+    <div class="login-side">
+      <div class="logo-badge">🏋️</div>
+      <h1>نظام إدارة الجيم</h1>
+      <p class="mut">منصّة موحّدة لإدارة الأعضاء والاشتراكات والمدفوعات والمصروفات والتقارير، مع نظام صلاحيات كامل لكل قسم.</p>
+      <ul class="feat">
+        <li>👥 قاعدة بيانات الأعضاء من ملف الإكسل</li>
+        <li>🎫 متابعة الاشتراكات ومواعيد الانتهاء</li>
+        <li>💳 تحصيل بالكاش والفيزا والانستا باي والفودافون كاش</li>
+        <li>🔐 صلاحيات مستقلة لكل قسم من أقسام الجيم</li>
+      </ul>
+    </div>
+
+    <div class="login-form">
+      <h2>تسجيل الدخول</h2>
+      <p class="mut small">أدخل اسم المستخدم وكلمة المرور للوصول إلى اللوحة</p>
+
+      <form id="loginForm" autocomplete="off">
+        <label class="field">
+          <span>اسم المستخدم</span>
+          <input type="text" id="username" placeholder="username" required>
+        </label>
+        <label class="field">
+          <span>كلمة المرور</span>
+          <input type="password" id="password" placeholder="••••••••" required>
+        </label>
+        <div id="loginError" class="err hidden">اسم المستخدم أو كلمة المرور غير صحيحة</div>
+        <button type="submit" class="btn btn-accent btn-block">دخول</button>
+      </form>
+
+      <div class="demo-box">
+        <div class="demo-title">حسابات جاهزة وشغّالة</div>
+        <div class="demo-list" id="demoList"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== APP ===================== -->
+<div id="appScreen" class="app hidden">
+
+  <aside class="side" id="sidebar">
+    <div class="side-head">
+      <div class="logo-badge sm">🏋️</div>
+      <div>
+        <div class="side-name" id="gymName">GYM</div>
+        <div class="side-sub">نظام الإدارة</div>
+      </div>
+    </div>
+    <nav class="nav" id="nav"></nav>
+    <div class="side-foot">
+      <div class="user-chip">
+        <div class="avatar" id="uAvatar">A</div>
+        <div class="u-meta">
+          <div id="uName">—</div>
+          <div id="uRole" class="mut small">—</div>
+        </div>
+      </div>
+      <button class="btn btn-ghost btn-block" id="logoutBtn">🚪 خروج</button>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="top">
+      <button class="icon-btn" id="menuBtn">☰</button>
+      <h2 id="pageTitle">لوحة التحكم</h2>
+      <div class="top-actions">
+        <input type="search" id="globalSearch" class="gsearch" placeholder="🔎 بحث سريع عن عضو...">
+        <button class="icon-btn" id="scanBtn" title="مسح باركود">📷</button>
+        <button class="icon-btn" id="notifBtn" title="تنبيهات الاشتراكات">🔔<span class="dot" id="notifDot"></span></button>
+      </div>
+    </header>
+    <main class="view" id="view"></main>
+  </div>
+</div>
+
+<!-- ===================== MODAL ===================== -->
+<div class="modal-wrap hidden" id="modalWrap">
+  <div class="modal">
+    <div class="modal-head">
+      <h3 id="modalTitle">—</h3>
+      <button class="icon-btn" id="modalClose">✕</button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-foot" id="modalFoot"></div>
+  </div>
+</div>
+
+<!-- ===================== NOTIFICATIONS PANEL ===================== -->
+<div class="pop hidden" id="notifPop">
+  <div class="pop-head">تنبيهات الاشتراكات</div>
+  <div class="pop-body" id="notifBody"></div>
+</div>
+
+<div id="toasts"></div>
+
+<script src="data.js"></script>
+<script src="html5-qrcode.min.js"></script>
+<script src="app.js"></script>
+<script>
+/* تسجيل خدمة التخزين العرضي (PWA) — يعمل فقط عبر http/https */
+if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0){
+  window.addEventListener('load', function(){
+    navigator.serviceWorker.register('sw.js').catch(function(e){ console.log('sw', e); });
+  });
+}
+</script>
+</body>
+</html>
