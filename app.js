@@ -1247,7 +1247,7 @@ function processGateEvents(list){
   }
   return added;
 }
-/* الاستطلاع: أحداث + حالة الأجهزة (كل 5 ثوانٍ) */
+/* الاستطلاع: أحداث + حالة الأجهزة (كل 5 ثوانٍ، و60 ثانية عند غياب الجسر) */
 async function gatePoll(){
   if (!USER || isMember()) return;
   const res = await Promise.all([gateFetch('gate-events.json'), gateFetch('gate-status.json')]);
@@ -1262,8 +1262,24 @@ async function gatePoll(){
 }
 function gateStartPolling(){
   if (GATE.timer) return;
-  GATE.timer = setInterval(gatePoll, 5000);
-  gatePoll();
+  let fails = 0;
+  const tick = async () => {
+    if (!USER || isMember()){ return; }
+    const wasOnline = GATE.online;
+    await gatePoll();
+    fails = GATE.online ? 0 : fails + 1;
+    /* الجسر غير متاح (نسخة الإنترنت مثلاً): نتراجع لدورة كل 60 ثانية */
+    const period = fails >= 2 ? 60000 : 5000;
+    if (period !== GATE.period){
+      GATE.period = period;
+      clearInterval(GATE.timer);
+      GATE.timer = setInterval(tick, period);
+    }
+    if (!wasOnline && GATE.online && PAGE === 'gates') render();
+  };
+  GATE.period = 5000;
+  GATE.timer = setInterval(tick, 5000);
+  tick();
 }
 /* تحديث جزئي للشاشة بدون إعادة رسم (حتى لا يضيع نص الإعدادات) */
 function renderGatesLive(){
