@@ -61,6 +61,7 @@ while ($true) {
         if ($parts.Length -lt 2) { $client.Close(); continue }
         $method = $parts[0]
         $rawPath = [System.Uri]::UnescapeDataString($parts[1])
+        $path = $rawPath.Split('?')[0]
 
         $contentLength = 0
         for ($i = 1; $i -lt $lines.Length; $i++) {
@@ -77,6 +78,21 @@ while ($true) {
         }
 
         if ($method -ne 'GET' -and $method -ne 'HEAD') {
+            # ---- حفظ إعدادات البوابة (gate-config.json) ----
+            if ($method -eq 'POST' -and $path -eq '/save-config') {
+                try {
+                    $bodyTxt = [System.Text.Encoding]::UTF8.GetString($buf.ToArray(), $bodyStart, [Math]::Min($contentLength, $buf.Count - $bodyStart))
+                    $null = $bodyTxt | ConvertFrom-Json   # تحقق من الصيغة
+                    $dest = Join-Path $root 'gate-config.json'
+                    [System.IO.File]::WriteAllText($dest, $bodyTxt, (New-Object System.Text.UTF8Encoding($false)))
+                    $ok = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
+                    Send-Response $stream 200 'OK' 'application/json; charset=utf-8' $ok
+                } catch {
+                    $er = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"invalid json"}')
+                    Send-Response $stream 400 'Bad Request' 'application/json; charset=utf-8' $er
+                }
+                $client.Close(); continue
+            }
             $err = [System.Text.Encoding]::UTF8.GetBytes('{"ok":false}')
             Send-Response $stream 405 'Method Not Allowed' 'application/json; charset=utf-8' $err
             $client.Close(); continue

@@ -308,3 +308,11 @@ a.btn{text-decoration:none;display:inline-flex;align-items:center;gap:6px}
 .demo-row.member-hint{border-style:dashed;opacity:.9;cursor:default}
 .demo-row.member-hint:hover{border-color:var(--line);background:transparent}
 .empty{padding:34px 14px;text-align:center;color:var(--mut)}
+/* ===== البوابة والكاميرات ===== */
+.gate-cams{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+.gate-cam{margin:0;background:#0b1220;border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.gate-cam img{width:100%;aspect-ratio:16/10;object-fit:cover;display:block;background:#070b14;min-height:120px}
+.gate-cam figcaption{padding:8px 10px;font-size:12px;color:var(--muted)}
+.gate-cam.off img{display:none}
+.gate-cam.off:before{content:"📷 غير متاح";display:flex;align-items:center;justify-content:center;height:120px;color:var(--muted);font-size:13px}
+.gate-cam{position:relative}

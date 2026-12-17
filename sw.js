@@ -1,5 +1,5 @@
 /* خدمة التخزين العرضي (Service Worker) لتشغيل التطبيق بدون إنترنت */
-const CACHE = 'gym-cache-v2';
+const CACHE = 'gym-cache-v3';
 const SHELL = [
   './',
   './index.html',

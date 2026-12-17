@@ -12,6 +12,7 @@ const MODULES = [
   { id:'members',      label:'الأعضاء',              ico:'👥', group:'الإدارة' },
   { id:'subscriptions',label:'الاشتراكات',           ico:'🎫', group:'الإدارة' },
   { id:'attendance',   label:'الحضور',               ico:'✅', group:'الإدارة' },
+  { id:'gates',        label:'البوابة والكاميرات',   ico:'🚧', group:'الإدارة' },
   { id:'coaches',      label:'المدربون والأقسام',    ico:'🏋️', group:'الإدارة' },
   { id:'payments',     label:'المدفوعات',            ico:'💳', group:'المالي' },
   { id:'expenses',     label:'المصروفات',            ico:'🧾', group:'المالي' },
@@ -36,17 +37,17 @@ const DEFAULT_ROLES = {
   admin: { label:'مدير النظام', locked:true, perms:null },
   manager: { label:'مدير عام / محاسب', locked:false, perms:{
     dashboard:'vaed', notifications:'vaed', members:'vaed', subscriptions:'vaed', payments:'vaed',
-    attendance:'vae', expenses:'vaed', coaches:'vae', reports:'vaed',
+    attendance:'vae', gates:'vaed', expenses:'vaed', coaches:'vae', reports:'vaed',
     users:'v', settings:'vaed' }},
   cashier: { label:'أمين الصندوق', locked:false, perms:{
     dashboard:'v', notifications:'vae', members:'vae', subscriptions:'vae', payments:'vae', attendance:'va',
-    expenses:'va', coaches:'v', reports:'v', users:'', settings:'' }},
+    gates:'v', expenses:'va', coaches:'v', reports:'v', users:'', settings:'' }},
   trainer: { label:'مدرب', locked:false, perms:{
     dashboard:'v', notifications:'vae', members:'v', subscriptions:'v', payments:'', attendance:'vae',
-    expenses:'', coaches:'v', reports:'', users:'', settings:'' }},
+    gates:'v', expenses:'', coaches:'v', reports:'', users:'', settings:'' }},
   reception: { label:'استقبال', locked:false, perms:{
     dashboard:'v', notifications:'vaed', members:'vaed', subscriptions:'vae', payments:'va', attendance:'vae',
-    expenses:'', coaches:'v', reports:'', users:'', settings:'' }}
+    gates:'va', expenses:'', coaches:'v', reports:'', users:'', settings:'' }}
 };
 
 const DEFAULT_SETTINGS = { gymName:'أوكسجين جيم', phone:'', address:'', currency:'ج.م',
@@ -133,6 +134,13 @@ function migrateDB(db){
   if (!Array.isArray(db.accounts)) db.accounts = [];
   if (!Array.isArray(db.notifications)) db.notifications = [];
   if (!db.seq) db.seq = { tx:0, ex:0, att:0, pay:0, user:6 };
+  /* صلاحيات قسم البوابة (إضافة جديدة) للأدوار المحفوظة قديمًا */
+  if (db.roles) Object.keys(db.roles).forEach(rid => {
+    const r = db.roles[rid];
+    if (r && r.perms && r.perms.gates === undefined){
+      r.perms.gates = (DEFAULT_ROLES[rid] && DEFAULT_ROLES[rid].perms && DEFAULT_ROLES[rid].perms.gates) || '';
+    }
+  });
   return db;
 }
 function loadDB(){
@@ -421,6 +429,10 @@ function enterApp(){
   }
   renderNav();
   render();
+  /* استطلاع أحداث البوابة (حضور تلقائي) — للمستخدمين الإداريين فقط */
+  if (!isMember() && can('gates','view')){
+    try{ gateStartPolling(); }catch(e){}
+  }
 }
 
 function modulesForUser(){
@@ -1152,6 +1164,288 @@ function openAttForm(){
     saveDB(); closeModal(); render(); toast('تم تسجيل الحضور ✅');
   });
 }
+
+/* =========================================================
+   البوابة والكاميرات (Hikvision) — حضور تلقائي عند الدخول
+========================================================= */
+const GATE_SEEN_KEY = 'gym_gate_seen_v1';
+const GATE = { events:[], status:null, online:false, timer:null, camTimer:null, _seen:null, cfg:null };
+
+function gateSeen(){
+  if (!GATE._seen){
+    let a = [];
+    try{ a = JSON.parse(localStorage.getItem(GATE_SEEN_KEY) || '[]'); }catch(e){}
+    GATE._seen = new Set(Array.isArray(a) ? a : []);
+  }
+  return GATE._seen;
+}
+function gateSeenSave(){
+  try{
+    const arr = Array.from(gateSeen());
+    localStorage.setItem(GATE_SEEN_KEY, JSON.stringify(arr.slice(-800)));
+  }catch(e){}
+}
+async function gateFetch(path){
+  try{
+    const r = await fetch(path + (path.indexOf('?') >= 0 ? '&' : '?') + 'ts=' + Date.now(), { cache:'no-store' });
+    if (!r.ok) return null;
+    return await r.json();
+  }catch(e){ return null; }
+}
+function toMinutes(t){
+  const m = /(\d{1,2}):(\d{2})/.exec(String(t || ''));
+  return m ? (Number(m[1]) * 60 + Number(m[2])) : -9999;
+}
+function gateEventDate(ev){ const t = String(ev.t || ''); return /^\d{4}-\d{2}-\d{2}/.test(t) ? t.slice(0,10) : todayISO(); }
+function gateEventTime(ev){
+  const t = String(ev.t || '');
+  if (t.length >= 16 && t[4] === '-') return t.slice(11,16);
+  const now = new Date();
+  return pad(now.getHours()) + ':' + pad(now.getMinutes());
+}
+/* مطابقة حدث البوابة بأحد الأعضاء: كارت/تليفون/اسم */
+function matchGateMember(ev){
+  const ms = buildMembers();
+  const card = String(ev.card || '').trim();
+  const digits = card.replace(/\D/g, '');
+  let m = null;
+  if (digits) m = ms.find(x => x.phone && canonPhone(x.phone) === canonPhone(digits)) || null;
+  if (!m && card) m = ms.find(x => x.memberNo && String(x.memberNo).trim().toUpperCase() === card.toUpperCase()) || null;
+  const nm = normName(ev.name).toLowerCase();
+  if (!m && nm && nm !== 'unknown' && nm !== 'غير معروف')
+    m = ms.find(x => normName(x.name).toLowerCase() === nm) || null;
+  return m;
+}
+/* تسجيل الحضور التلقائي للأحداث الجديدة (مرة واحدة لكل حدث) */
+function processGateEvents(list){
+  if (!Array.isArray(list) || !list.length || !USER || isMember()) return 0;
+  const seen = gateSeen();
+  let added = 0, changed = false;
+  list.slice().sort((a,b) => String(a.t || '').localeCompare(String(b.t || ''))).forEach(ev => {
+    if (!ev || !ev.id || seen.has(ev.id)) return;
+    seen.add(ev.id); changed = true;
+    const m = matchGateMember(ev);
+    if (!m) return;
+    const date = gateEventDate(ev), time = gateEventTime(ev);
+    /* منع التكرار: نفس العضو في نفس اليوم خلال 10 دقائق */
+    const dup = DB.attendance.some(a => a.date === date && a.phone && m.phone &&
+      canonPhone(a.phone) === canonPhone(m.phone) &&
+      Math.abs(toMinutes(a.time) - toMinutes(time)) <= 10);
+    if (dup) return;
+    DB.attendance.push({
+      id: ++DB.seq.att || uid(), date: date, time: time,
+      name: m.name, phone: m.phone,
+      note: '🚪 ' + (ev.gate || 'البوابة') + (ev.door ? ' · باب ' + ev.door : '')
+    });
+    added++;
+  });
+  if (changed){ gateSeenSave(); }
+  if (added){
+    saveDB();
+    toast('🚪 حضور تلقائي من البوابة: ' + added + ' سجل', 'ok');
+    if (PAGE === 'attendance' || PAGE === 'gates') render();
+  }
+  return added;
+}
+/* الاستطلاع: أحداث + حالة الأجهزة (كل 5 ثوانٍ) */
+async function gatePoll(){
+  if (!USER || isMember()) return;
+  const res = await Promise.all([gateFetch('gate-events.json'), gateFetch('gate-status.json')]);
+  const evFile = res[0];
+  GATE.status = res[1];
+  GATE.online = !!evFile;
+  if (evFile && Array.isArray(evFile.events)){
+    GATE.events = evFile.events;
+    processGateEvents(evFile.events);
+  }
+  if (PAGE === 'gates') renderGatesLive();
+}
+function gateStartPolling(){
+  if (GATE.timer) return;
+  GATE.timer = setInterval(gatePoll, 5000);
+  gatePoll();
+}
+/* تحديث جزئي للشاشة بدون إعادة رسم (حتى لا يضيع نص الإعدادات) */
+function renderGatesLive(){
+  const body = $('#gateEventsBody');
+  if (body) body.innerHTML = gateEventsRows();
+  const line = $('#gateStatusLine');
+  if (line) line.innerHTML = gateStatusLine();
+}
+function gateStatusLine(){
+  if (GATE.online) return '🟢 الجسر متصل — آخر تحديث ' + new Date().toLocaleTimeString('en-GB');
+  return '🔴 الجسر غير متاح — شغّل <b>start-gates.bat</b> على جهاز الجيم (أو وضع المحاكاة)';
+}
+function gateEventsRows(){
+  if (!GATE.events.length)
+    return '<tr><td colspan="7" class="mut center">لا توجد أحداث بعد — البوابة ترسل الأحداث فور حدوثها</td></tr>';
+  const today = todayISO();
+  return GATE.events.slice(0, 40).map(ev => {
+    const m = matchGateMember(ev);
+    const d = gateEventDate(ev);
+    const okRes = !ev.result || /success|0|valid/i.test(String(ev.result));
+    return `<tr>
+      <td class="num mono">${esc(d)} ${esc(gateEventTime(ev))}</td>
+      <td>${esc(ev.gate || '—')}${ev.door ? ' <span class="small mut">(باب ' + esc(ev.door) + ')</span>' : ''}</td>
+      <td><b>${esc(ev.name || '—')}</b></td>
+      <td class="mono" dir="ltr">${esc(ev.card || '—')}</td>
+      <td>${m ? '✅ ' + esc(m.name) + ' <span class="badge ' + (m.status === 'expired' ? 'b-bad' : (m.status === 'soon' ? 'b-warn' : 'b-ok')) + '">' + esc((STATUS_META[m.status] || {}).label || '') + '</span>'
+              : '<span class="badge b-bad">⚠️ غير معروف</span>'}</td>
+      <td>${okRes ? '<span class="badge b-ok">دخول</span>' : '<span class="badge b-mut">' + esc(ev.result) + '</span>'}</td>
+      <td class="small mut">${d === today ? 'اليوم' : esc(d)}</td>
+    </tr>`;
+  }).join('');
+}
+
+PAGES.gates = function(){
+  const st = GATE.status;
+  const devs = (st && st.devices) || [];
+  const cams = (st && st.cameras) || [];
+  const today = todayISO();
+  const todayEv = GATE.events.filter(e => gateEventDate(e) === today).length;
+  const todayAtt = DB.attendance.filter(a => a.date === today && String(a.note || '').indexOf('🚪') === 0).length;
+  const unknown = GATE.events.filter(e => !matchGateMember(e)).length;
+  const kpi = (cls, ico, lb, vl, sub) =>
+    '<div class="kpi ' + cls + '"><span class="k-ico">' + ico + '</span>' +
+    '<div class="k-lb">' + lb + '</div><div class="k-vl mono">' + vl + '</div>' +
+    (sub ? '<div class="k-sub">' + sub + '</div>' : '') + '</div>';
+  const canCfg = can('gates','edit');
+  const localHost = (location.protocol === 'file:' || ['localhost','127.0.0.1','[::1]'].indexOf(location.hostname) >= 0);
+
+  return `
+  <div class="notice ${GATE.online ? 'ok' : 'warn'}">🚧 <b>ربط البوابات والكاميرات (Hikvision):</b>
+    كل دخول للعضو يُسجَّل <b>حضورًا تلقائيًا</b> في شاشة الحضور فورًا (مع الاسم والباب والوقت).
+    ${GATE.online ? 'الجسر يعمل الآن ✅' : 'شغّل الجسر على جهاز الجيم: <b>start-gates.bat</b> — وبدون أجهزة جرّب <b>وضع المحاكاة</b>.'}</div>
+
+  <div class="kpis">
+    ${kpi(GATE.online ? 'k-green' : 'k-red', '🔗', 'حالة الجسر', GATE.online ? 'متصل' : 'غير متصل', 'يتجدد كل 5 ثوانٍ')}
+    ${kpi('', '🚪', 'أحداث اليوم', fmt(todayEv), 'إجمالي ' + fmt(GATE.events.length))}
+    ${kpi('k-blue', '✅', 'حضور تلقائي اليوم', fmt(todayAtt), 'من البوابة')}
+    ${kpi(unknown ? 'k-yellow' : '', '⚠️', 'أحداث غير مطابقة', fmt(unknown), 'كارت أو اسم غير معروف')}
+    ${kpi('k-purple', '📷', 'الكاميرات', fmt(cams.filter(c => c.ok).length) + '/' + fmt(cams.length), 'لحظية')}
+  </div>
+
+  <div class="panel">
+    <div class="sec-title">📡 حالة الأجهزة <span class="small mut" id="gateStatusLine">${gateStatusLine()}</span></div>
+    ${devs.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>الجهاز</th><th>IP</th><th>الحالة</th><th>آخر اتصال</th><th>آخر حدث</th></tr></thead><tbody>
+      ${devs.map(d => `<tr>
+        <td><b>${esc(d.name)}</b></td>
+        <td class="mono" dir="ltr">${esc(d.ip)}</td>
+        <td>${d.ok ? '<span class="badge b-ok">يعمل</span>' : '<span class="badge b-bad">معطل</span>' + (d.error ? ' <span class="small mut">' + esc(d.error) + '</span>' : '')}</td>
+        <td class="mono">${esc(d.lastEvent || '—')}</td>
+        <td class="mono">${esc(d.lastEvent || '—')}</td>
+      </tr>`).join('')}
+    </tbody></table></div>` : '<div class="mut">لا يوجد جسر — شغّل start-gates.bat لعرض حالة الأجهزة</div>'}
+  </div>
+
+  <div class="panel">
+    <div class="sec-title">📷 الكاميرات (لقطة مباشرة)
+      <button class="btn btn-sm" id="btnCamRefresh" style="float:left">🔄 تحديث</button></div>
+    ${cams.length ? `<div class="gate-cams">${cams.map((c,i) => `
+      <figure class="gate-cam ${c.ok ? '' : 'off'}">
+        <img src="${esc(c.file)}?ts=${Date.now()}" alt="${esc(c.name)}" loading="lazy"
+             onerror="this.parentElement.classList.add('off')">
+        <figcaption>${esc(c.name)} ${c.ok ? '' : '· غير متاح'}</figcaption>
+      </figure>`).join('')}</div>`
+      : '<div class="mut">لا توجد كاميرات مهيأة — أضفها من الإعدادات بالأسفل</div>'}
+  </div>
+
+  <div class="panel">
+    <div class="sec-title">📜 أحداث البوابة (مباشر)
+      <button class="btn btn-sm" id="btnGateSim" style="float:left">🧪 محاكاة حدث بوابة</button></div>
+    <div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th>التاريخ والوقت</th><th>البوابة</th><th>الاسم من الجهاز</th><th>الكارت</th><th>مطابق لعضو</th><th>النتيجة</th><th></th></tr></thead>
+      <tbody id="gateEventsBody">${gateEventsRows()}</tbody>
+    </table></div>
+    <div class="small mut" style="margin-top:8px">
+      الحضور التلقائي يسجل مرة واحدة لكل حدث، ويتجنّب التكرار خلال 10 دقائق لنفس العضو.
+      أحداث اليوم فقط تُرحَّل لشاشة الحضور بحسب تاريخ الحدث من الجهاز.
+    </div>
+  </div>
+
+  ${canCfg ? `
+  <div class="panel">
+    <div class="sec-title">⚙️ إعدادات الأجهزة (gate-config.json)</div>
+    ${localHost ? '' : '<div class="notice warn">⚠️ تعديل الإعدادات متاح فقط من الجهاز المحلي (localhost) — على النسخة المنشورة على الإنترنت افتح التطبيق من جهاز الجيم.</div>'}
+    <label class="field full"><span>ملف الإعدادات (JSON)</span>
+      <textarea id="gateCfgText" rows="12" dir="ltr" style="font-family:monospace;font-size:12px"
+        ${localHost ? '' : 'disabled'}>${esc(GATE.cfg || '')}</textarea></label>
+    <div class="small mut" style="margin-bottom:8px">
+      devices = البوابات (ip/user/pass) · cameras = الكاميرات · sim = true لوضع المحاكاة بدون أجهزة.
+      بعد الحفظ يعيد الجسر القراءة تلقائيًا خلال ثوانٍ (بدون إعادة تشغيل).
+    </div>
+    <button class="btn btn-accent" id="btnGateCfgSave" ${localHost ? '' : 'disabled'}>💾 حفظ الإعدادات</button>
+    <button class="btn" id="btnGateCfgReload">↻ إعادة تحميل</button>
+  </div>` : ''}
+  `;
+};
+
+AFTER.gates = function(){
+  /* حالة + أحداث مباشرة */
+  gateStartPolling();
+  /* تحديث اللقطات كل 8 ثوانٍ (متوقف عند مغادرة الشاشة) */
+  if (GATE.camTimer){ clearInterval(GATE.camTimer); GATE.camTimer = null; }
+  const refreshCams = () => {
+    if (PAGE !== 'gates'){ clearInterval(GATE.camTimer); GATE.camTimer = null; return; }
+    $$('.gate-cam img').forEach(img => {
+      const src = img.getAttribute('src').split('?')[0];
+      img.src = src + '?ts=' + Date.now();
+    });
+  };
+  GATE.camTimer = setInterval(refreshCams, 8000);
+
+  const rc = $('#btnCamRefresh');
+  if (rc) rc.addEventListener('click', async () => {
+    GATE.status = await gateFetch('gate-status.json');
+    render(); toast('تم تحديث اللقطات');
+  });
+
+  const sim = $('#btnGateSim');
+  if (sim) sim.addEventListener('click', () => {
+    const ms = buildMembers().filter(m => m.phone);
+    const m = ms.length ? ms[Math.floor(Math.random() * ms.length)] : null;
+    const now = new Date();
+    const ev = {
+      id: 'sim-' + uid(), t: isoDate(now) + 'T' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds()),
+      gate: 'بوابة تجريبية', ip: 'sim',
+      card: m ? (m.memberNo || m.phone) : String(100000000 + Math.floor(Math.random() * 899999999)),
+      name: m ? m.name : 'Unknown', pid: '', door: '1', result: 'success'
+    };
+    GATE.events.unshift(ev);
+    processGateEvents([ev]);
+    renderGatesLive();
+    toast(m ? '🧪 حدث تجريبي — سيتم تسجيل حضور: ' + m.name : '🧪 حدث تجريبي (عضو غير مطابق)');
+  });
+
+  /* إعدادات الأجهزة */
+  const ta = $('#gateCfgText');
+  const loadCfg = async () => {
+    if (!ta) return;
+    const txt = await (async () => { try{
+      const r = await fetch('gate-config.json?ts=' + Date.now(), { cache:'no-store' });
+      return r.ok ? await r.text() : '';
+    }catch(e){ return ''; } })();
+    GATE.cfg = txt;
+    if (ta && document.activeElement !== ta) ta.value = txt;
+  };
+  if (ta) loadCfg();
+  const rl = $('#btnGateCfgReload');
+  if (rl) rl.addEventListener('click', () => { loadCfg(); toast('تمت إعادة التحميل'); });
+  const sv = $('#btnGateCfgSave');
+  if (sv) sv.addEventListener('click', async () => {
+    const txt = (ta && ta.value || '').trim();
+    try{ JSON.parse(txt); }
+    catch(e){ toast('الصيغة غير صحيحة — تأكد من JSON', 'err'); return; }
+    try{
+      const r = await fetch('save-config', {
+        method:'POST', headers:{ 'Content-Type':'application/json' }, body: txt
+      });
+      const j = await r.json();
+      if (j && j.ok){ GATE.cfg = txt; toast('تم حفظ الإعدادات ✅ الجسر يقرأها تلقائيًا'); }
+      else toast('فشل الحفظ: ' + (j && j.error || 'خطأ'), 'err');
+    }catch(e){ toast('تعذّر الحفظ — السيرفر المحلي غير متاح', 'err'); }
+  });
+};
 
 /* =========================================================
    المدفوعات

@@ -1,0 +1,11 @@
+{
+  "sim": false,
+  "devices": [
+    { "name": "Main Gate (Face)", "ip": "192.168.1.60", "user": "admin", "pass": "CHANGE_ME", "path": "" },
+    { "name": "Gym Floor Gate", "ip": "192.168.1.61", "user": "admin", "pass": "CHANGE_ME", "path": "" }
+  ],
+  "cameras": [
+    { "name": "Reception Cam", "ip": "192.168.1.70", "user": "admin", "pass": "CHANGE_ME", "path": "/cgi-bin/snapshot.cgi" },
+    { "name": "Gym Floor Cam", "ip": "192.168.1.71", "user": "admin", "pass": "CHANGE_ME", "path": "/cgi-bin/snapshot.cgi" }
+  ]
+}
