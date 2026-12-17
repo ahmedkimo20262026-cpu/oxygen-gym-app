@@ -150,6 +150,7 @@ function loadDB(){
 function saveDB(){
   try{ localStorage.setItem(STORE_KEY, JSON.stringify(db0())); }
   catch(e){ toast('تعذّر حفظ البيانات', 'err'); }
+  if (typeof cloudMarkDirty === 'function') cloudMarkDirty();
 }
 function db0(){ return DB; }
 function resetDB(){
@@ -553,6 +554,10 @@ PAGES.dashboard = function(){
   const latest = DB.transactions.slice().sort((a,b) => (b.date||'').localeCompare(a.date||'')).slice(0, 8);
 
   return `
+  ${txs.length === 0 ? `<div class="notice warn">⚠️ لا توجد بيانات بعد على هذا الجهاز.
+    ${cloudOnline() ? 'اضغط «مزامنة الآن» من شاشة الإعدادات لسحب البيانات من السحابة.'
+      : 'اتصل بالمزامنة السحابية من شاشة الإعدادات، أو استورد نسخة احتياطية من نفس الشاشة.'}
+    <button class="btn btn-sm" data-go="settings" style="margin-right:8px">فتح الإعدادات</button></div>` : ''}
   <div class="kpis">
     ${kpi('', '👥', 'إجمالي الأعضاء', fmt(ms.length), fmt(active) + ' نشط · ' + fmt(expired) + ' منتهي')}
     ${kpi('k-yellow', '⏳', 'قاربون على الانتهاء', fmt(soon), 'خلال ' + DB.settings.expirySoonDays + ' يوم')}
@@ -1854,6 +1859,8 @@ PAGES.settings = function(){
     </div>
   </div>
 
+  <div id="cloudPanelHost">${cloudPanelHtml()}</div>
+
   <div class="panel">
     <div class="panel-head"><h3>ℹ️ عن النظام</h3></div>
     <div class="panel-body small mut" style="line-height:2">
@@ -1866,6 +1873,8 @@ PAGES.settings = function(){
 };
 
 AFTER.settings = function(){
+  if (typeof wireCloudPanel === 'function') wireCloudPanel();
+
   $('#saveSettings').addEventListener('click', () => {
     const f = $('#settingsForm');
     DB.settings.gymName = f.gymName.value.trim() || 'الجيم';
@@ -2726,6 +2735,37 @@ function init(){
     try{ localStorage.removeItem(SESSION_KEY); }catch(e){}
   }
 }
+
+/* إقلاع المزامنة السحابية (بدون تأخير فتح التطبيق) */
+function localSeedPath(){
+  const h = location.hostname;
+  return (location.protocol === 'file:' || h === 'localhost' || h === '127.0.0.1' || h === '[::1]')
+    ? 'seed-data.json' : null;
+}
+/* عند غياب البيانات (جهاز جديد) نحاول تحميل البذرة المحلية قبل المزامنة */
+async function tryLocalSeed(){
+  const p = localSeedPath();
+  if (!p || (DB.transactions && DB.transactions.length)) return false;
+  try{
+    const res = await fetch(p, { cache: 'no-store' });
+    if (!res.ok) return false;
+    const seed = await res.json();
+    if (!seed || !seed.transactions || !seed.transactions.length) return false;
+    DB.transactions = seed.transactions.map(o => Object.assign({}, o));
+    DB.expenses = (seed.expenses || []).map(o => Object.assign({}, o));
+    saveDB();
+    if (USER){ renderNav(); render(); }
+    toast('تم تحميل البيانات المحلية', 'ok');
+    return true;
+  }catch(e){ return false; }
+}
+
+setTimeout(() => {
+  try{
+    if (typeof tryLocalSeed === 'function') tryLocalSeed();
+    if (typeof cloudInit === 'function') cloudInit();
+  }catch(e){ console.warn('boot', e); }
+}, 400);
 
 init();
 

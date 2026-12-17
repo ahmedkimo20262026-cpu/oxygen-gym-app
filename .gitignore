@@ -1,4 +1,6 @@
 seed-data.json
+data.local.js
+backup*.json
 _verify.txt
 *.log
 .DS_Store

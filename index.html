@@ -116,6 +116,17 @@
 <div id="toasts"></div>
 
 <script src="data.js"></script>
+<script>
+/* نسخة البذرة المحلية (غير منشورة على الإنترنت) — تعمل على الجهاز فقط */
+(function(){
+  var h = location.hostname;
+  if (location.protocol === 'file:' || h === 'localhost' || h === '127.0.0.1' || h === '[::1]'){
+    document.write('<script src="data.local.js"><\/script>');
+  }
+})();
+</script>
+<script src="config.js"></script>
+<script src="cloud.js"></script>
 <script src="html5-qrcode.min.js"></script>
 <script src="app.js"></script>
 <script>
