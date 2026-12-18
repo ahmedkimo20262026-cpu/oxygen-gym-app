@@ -134,11 +134,14 @@ function migrateDB(db){
   if (!Array.isArray(db.accounts)) db.accounts = [];
   if (!Array.isArray(db.notifications)) db.notifications = [];
   if (!db.seq) db.seq = { tx:0, ex:0, att:0, pay:0, user:6 };
-  /* صلاحيات قسم البوابة (إضافة جديدة) للأدوار المحفوظة قديمًا */
+  /* صلاحيات الأقسام الجديدة (البوابة، الإشعارات...) للأدوار المحفوظة قديمًا */
   if (db.roles) Object.keys(db.roles).forEach(rid => {
     const r = db.roles[rid];
-    if (r && r.perms && r.perms.gates === undefined){
-      r.perms.gates = (DEFAULT_ROLES[rid] && DEFAULT_ROLES[rid].perms && DEFAULT_ROLES[rid].perms.gates) || '';
+    const def = DEFAULT_ROLES[rid] && DEFAULT_ROLES[rid].perms;
+    if (r && r.perms && def){
+      Object.keys(def).forEach(mid => {
+        if (r.perms[mid] === undefined) r.perms[mid] = def[mid];
+      });
     }
   });
   return db;
@@ -656,6 +659,7 @@ PAGES.members = function(){
   const canAdd = can('members','add');
   const canEd  = can('members','edit');
   const canDel = can('members','delete');
+  const canNotif = can('notifications','add');
 
   return `
   <div class="notice">
@@ -710,6 +714,7 @@ PAGES.members = function(){
           <td><div class="row-actions">
             <button class="btn btn-sm" data-view-member="${esc(m.key)}">👁</button>
             <button class="btn btn-sm" data-card-member="${esc(m.key)}" title="كارت وباركود">🎫</button>
+            ${canNotif ? '<button class="btn btn-sm" data-notify-member="' + esc(m.key) + '" title="إرسال إشعار">📣</button>' : ''}
             ${canEd ? '<button class="btn btn-sm" data-edit-member="' + esc(m.key) + '">✏️</button>' : ''}
             ${canDel ? '<button class="btn btn-sm btn-danger" data-del-member="' + esc(m.key) + '">🗑</button>' : ''}
           </div></td>
@@ -735,6 +740,7 @@ AFTER.members = function(){
   $$('[data-card-member]').forEach(b => b.addEventListener('click', () => showMemberCard(b.dataset.cardMember)));
   $$('[data-edit-member]').forEach(b => b.addEventListener('click', () => editMember(b.dataset.editMember)));
   $$('[data-del-member]').forEach(b => b.addEventListener('click', () => delMember(b.dataset.delMember)));
+  wireNotifyButtons();
 };
 
 function findMember(key){
@@ -786,11 +792,14 @@ function viewMember(key){
   openModal('بيانات العضو', body,
     '<button class="btn" onclick="closeModal()">إغلاق</button>' +
     '<button class="btn" id="mvCard">🎫 كارت + باركود</button>' +
+    (can('notifications','add') ? '<button class="btn btn-accent" id="mvNotify">📣 إرسال إشعار</button>' : '') +
     (can('members','edit') ? '<button class="btn btn-accent" id="mvEdit">✏️ تعديل البيانات</button>' : ''));
   const b = $('#mvEdit');
   if (b) b.addEventListener('click', () => { closeModal(); editMember(key); });
   const c = $('#mvCard');
   if (c) c.addEventListener('click', () => { closeModal(); showMemberCard(key); });
+  const nt = $('#mvNotify');
+  if (nt) nt.addEventListener('click', () => { closeModal(); openNotifyModal(key); });
   if (can('users','edit')) addAccountButton(key);
 }
 
@@ -2567,6 +2576,7 @@ PAGES.notifications = function(){
               <div class="lr-sub">${esc(m.phone||'بدون تليفون')} · ينتهي ${fmtDate(m.endDate)}</div>
             </div>
             <span class="badge b-warn">${daysBetween(todayISO(), m.endDate)} يوم</span>
+            <button class="btn btn-sm" data-notify-member="${esc(m.key)}" title="إرسال إشعار داخل التطبيق">📣</button>
             <a class="btn btn-sm btn-wa" target="_blank" rel="noopener" href="${waLink(m.phone,
               'عزيزنا ' + m.name + '، اشتراكك في ' + DB.settings.gymName + ' ينتهي بتاريخ ' + fmtDate(m.endDate) + ' — نرجو التجديد.') || '#'}">💬</a>
           </div>`).join('')
@@ -2653,7 +2663,117 @@ AFTER.notifications = function(){
     DB.notifications = allNotifs().filter(n => String(n.id) !== String(b.dataset.delNotif));
     saveDB(); render(); toast('تم حذف الإشعار');
   }));
+  wireNotifyButtons();
 };
+
+/* ---------------------------------------------------------
+   الإرسال السريع لعضو (زر 📣 في صفوف الأعضاء)
+--------------------------------------------------------- */
+function wireNotifyButtons(root){
+  $$('[data-notify-member]', root).forEach(b => {
+    if (b.dataset.wired) return;
+    b.dataset.wired = '1';
+    b.addEventListener('click', () => openNotifyModal(b.dataset.notifyMember));
+  });
+}
+/* قوالب رسائل جاهزة — النص يُبنى حسب بيانات العضو وقت الفتح */
+function notifTemplates(m){
+  const gym = DB.settings.gymName;
+  const end = m.endDate ? fmtDate(m.endDate) : '—';
+  const phone = DB.settings.phone || '';
+  const due = m.due > 0 ? fmt(m.due) + ' ' + DB.settings.currency : null;
+  const soon = m.endDate ? daysBetween(todayISO(), m.endDate) : null;
+  return [
+    { label:'⏳ تجديد اشتراك',
+      title:'تجديد اشتراكك في ' + gym,
+      body:'عزيزنا ' + m.name + '، نذكرك بأن اشتراكك في ' + gym + ' ينتهي بتاريخ ' + end +
+           (soon != null && soon >= 0 ? ' (متبقى ' + soon + ' يوم).' : '.') +
+           ' نرجو التجديد للحفاظ على استمرار تدريبك. للاستفسار: ' + phone },
+    { label:'💰 تذكير بمبلغ متبقي',
+      title:'مبلغ متبقي على حسابك',
+      body:'عزيزنا ' + m.name + '، يوجد مبلغ متبقي بقيمة ' + (due || '—') +
+           ' على حسابك في ' + gym + '. نرجو مراجعة الاستقبال لتسوية المبلغ. للاستفسار: ' + phone },
+    { label:'🎉 ترحيب بعميل جديد',
+      title:'أهلًا بك في ' + gym,
+      body:'مرحبًا ' + m.name + '! يسعدنا انضمامك إلى ' + gym + '. نتمنى لك تدريبًا ممتعًا، ولا تتردد في التواصل معنا لأي استفسار: ' + phone },
+    { label:'✅ تأكيد تجديد الاشتراك',
+      title:'تم تجديد اشتراكك بنجاح',
+      body:'عزيزنا ' + m.name + '، تم تسجيل تجديد اشتراكك في ' + gym +
+           ' بتاريخ الانتهاء ' + end + '. شكرًا لثقتك بنا — موعدنا في النادي!' },
+    { label:'🏆 تهنئة بالحضور المنتظم',
+      title:'تهانينا! حضورك ممتاز',
+      body:'أحسنت ' + m.name + '! نبارك لك لحضورك المنتظم في ' + gym + '. استمر بهذا الحماس وستحقق نتائجك المثلى 💪' },
+    { label:'📢 إشعار عام',
+      title:'إشعار من ' + gym,
+      body:'عزيزي العضو ' + m.name + '، ' }
+  ];
+}
+function openNotifyModal(key){
+  const m = findMember(key);
+  if (!m) return;
+  if (!m.phone){ toast('هذا العضو بدون رقم تليفون — أضف التليفون أولًا', 'err'); return; }
+  const tpls = notifTemplates(m);
+  const body = `
+  <div class="notice ok">📣 إرسال إشعار لـ <b>${esc(m.name)}</b>
+    (<span class="mono" dir="ltr">${esc(m.phone)}</span>) — يظهر فورًا في «إشعاراتي» داخل التطبيق.</div>
+  <form id="modalForm" class="form-grid">
+    <label class="field full"><span>قالب جاهز (اختياري)</span>
+      <select name="tpl" id="ntpl">
+        <option value="">— اكتب يدويًا —</option>
+        ${tpls.map((t, i) => '<option value="' + i + '">' + esc(t.label) + '</option>').join('')}
+      </select></label>
+    <label class="field full"><span>عنوان الإشعار *</span>
+      <input name="title" id="nTitle" placeholder="مثال: تجديد اشتراكك" required></label>
+    <label class="field full"><span>نص الإشعار *</span>
+      <textarea name="body" id="nBody" rows="5" placeholder="اكتب رسالة الإشعار هنا..." required></textarea></label>
+  </form>`;
+  openModal('📤 إرسال إشعار للعضو', body,
+    '<button class="btn" onclick="closeModal()">إلغاء</button>' +
+    '<button class="btn btn-accent" id="nSendApp">📣 إرسال داخل التطبيق</button>' +
+    '<button class="btn btn-wa" id="nSendWa">💬 واتساب</button>' +
+    '<button class="btn" id="nSendMail">📧 إيميل</button>' +
+    '<button class="btn" id="nSendSms">✉️ رسالة</button>');
+
+  $('#ntpl').addEventListener('change', e => {
+    const i = e.target.value;
+    if (i === '') return;
+    $('#nTitle').value = tpls[i].title;
+    $('#nBody').value = tpls[i].body;
+  });
+  const read = () => {
+    const title = $('#nTitle').value.trim(), text = $('#nBody').value.trim();
+    if (!title || !text){ toast('اكتب العنوان والنص', 'err'); return null; }
+    return { title, text };
+  };
+  /* إرسال داخل التطبيق = حفظ الإشعار ليظهر للعضو فورًا */
+  $('#nSendApp').addEventListener('click', () => {
+    const d = read(); if (!d) return;
+    pushNotification(d.title, d.text, m.phone);
+    closeModal(); toast('تم إرسال الإشعار داخل التطبيق 📣', 'ok');
+    if (PAGE === 'notifications') render();
+  });
+  $('#nSendWa').addEventListener('click', () => {
+    const d = read(); if (!d) return;
+    pushNotification(d.title, d.text, m.phone);
+    window.open(waLink(m.phone, d.title + '\n' + d.text), '_blank', 'noopener');
+    closeModal(); toast('تم الحفظ — افتح واتساب لإتمام الإرسال');
+    if (PAGE === 'notifications') render();
+  });
+  $('#nSendMail').addEventListener('click', () => {
+    const d = read(); if (!d) return;
+    pushNotification(d.title, d.text, m.phone);
+    window.open(mailLink(m.email || '', d.title, d.text), '_blank');
+    closeModal(); toast('تم الحفظ — افتح الإيميل لإتمام الإرسال');
+    if (PAGE === 'notifications') render();
+  });
+  $('#nSendSms').addEventListener('click', () => {
+    const d = read(); if (!d) return;
+    pushNotification(d.title, d.text, m.phone);
+    window.open(smsLink(m.phone, d.title + '\n' + d.text), '_blank');
+    closeModal(); toast('تم الحفظ — افتح الرسائل لإتمام الإرسال');
+    if (PAGE === 'notifications') render();
+  });
+}
 
 /* =========================================================
    بوابة العضو (حساب العميل)
