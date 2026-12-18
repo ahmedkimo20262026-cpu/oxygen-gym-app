@@ -125,6 +125,7 @@ function defaultDB(){
     expenses:     (window.SEED ? SEED.expenses     : []).map(o => Object.assign({}, o)),
     attendance: [],
     payments: [],
+    quotas: {},
     seq: { tx:0, ex:0, att:0, pay:0, user:6 }
   };
 }
@@ -133,6 +134,7 @@ function migrateDB(db){
   db.settings = Object.assign({}, DEFAULT_SETTINGS, db.settings || {});
   if (!Array.isArray(db.accounts)) db.accounts = [];
   if (!Array.isArray(db.notifications)) db.notifications = [];
+  if (!db.quotas || typeof db.quotas !== 'object') db.quotas = {};
   if (!db.seq) db.seq = { tx:0, ex:0, att:0, pay:0, user:6 };
   /* صلاحيات الأقسام الجديدة (البوابة، الإشعارات...) للأدوار المحفوظة قديمًا */
   if (db.roles) Object.keys(db.roles).forEach(rid => {
@@ -743,6 +745,35 @@ AFTER.members = function(){
   wireNotifyButtons();
 };
 
+/* ---------------------------------------------------------
+   حصص العضو: سونا / بخار / InBody / جلسات مجانية (المتبقي)
+--------------------------------------------------------- */
+const QUOTA_KINDS = [
+  { key:'sauna',  ico:'🧖', label:'جلسات السونا' },
+  { key:'steam',  ico:'♨️', label:'جلسات البخار' },
+  { key:'inbody', ico:'📏', label:'استخدام جهاز InBody' },
+  { key:'free',   ico:'🎟️', label:'جلسات مجانية (Free)' }
+];
+function quotasDB(){ return DB.quotas || (DB.quotas = {}); }
+function quotaOf(key){
+  const q = quotasDB()[key] || {};
+  const out = { updated_at: q.updated_at || null };
+  QUOTA_KINDS.forEach(k => {
+    const r = q[k.key] || {};
+    out[k.key] = { total: Math.max(0, Number(r.total) || 0), used: Math.max(0, Number(r.used) || 0) };
+  });
+  return out;
+}
+function quotaLeft(r){ return Math.max(0, (Number(r.total) || 0) - (Number(r.used) || 0)); }
+function quotaHasAny(q){ return QUOTA_KINDS.some(k => q[k.key].total > 0 || q[k.key].used > 0); }
+/* مطابقة حساب الدخول بسجل العضو (تليفون أو رقم عضوية) */
+function findMemberForAccount(acc){
+  const ph = canonPhone(acc.phone);
+  const list = buildMembers();
+  return (ph ? list.find(m => m.phone && canonPhone(m.phone) === ph) : null) ||
+    (acc.memberId ? list.find(m => String(m.memberNo) === String(acc.memberId)) : null) || null;
+}
+
 function findMember(key){
   return buildMembers().find(m => m.key === key) || null;
 }
@@ -752,6 +783,8 @@ function viewMember(key){
   if (!m) return;
   const txs = DB.transactions.filter(t => memberKey(t) === key)
     .sort((a,b) => (b.date||'').localeCompare(a.date||''));
+  const q = quotaOf(key);
+  const canEditQ = can('members','edit');
   const body = `
     <div class="member-hero">
       <div class="avatar">${esc((m.name||'?').charAt(0))}</div>
@@ -778,6 +811,24 @@ function viewMember(key){
       ${m.discount.map(d => '<span class="chip" style="color:#ffc290">خصم: ' + esc(d) + '</span>').join('')}
       ${m.coaches.map(c => '<span class="chip" style="color:#9ec5ff">كوتش: ' + esc(c) + '</span>').join('')}
     </div>
+    <h4 style="margin:18px 0 8px">🧖 حصص وجلسات <span class="mut small" style="font-weight:400">(المتبقي = الإجمالي − المستخدم)</span></h4>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>النوع</th><th class="num">الإجمالي</th><th class="num">المستخدم</th><th class="num">المتبقي</th></tr></thead>
+        <tbody>${QUOTA_KINDS.map(k => {
+          const r = q[k.key];
+          return `<tr>
+            <td><b>${k.ico}</b> ${esc(k.label)}</td>
+            <td class="num"><input class="q-in mono" type="number" min="0" step="1" inputmode="numeric" data-q="${k.key}" data-qf="total" value="${r.total}"${canEditQ ? '' : ' disabled'}></td>
+            <td class="num"><input class="q-in mono" type="number" min="0" step="1" inputmode="numeric" data-q="${k.key}" data-qf="used" value="${r.used}"${canEditQ ? '' : ' disabled'}></td>
+            <td class="num"><b class="q-left mono" data-ql="${k.key}">${quotaLeft(r)}</b></td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table>
+    </div>
+    <div class="small mut" style="margin-top:6px">${canEditQ
+      ? 'عدّل الأرقام ثم اضغط «💾 حفظ الحصص» — تظهر حصص العضو المتبقية له في بوابته الخاصة.'
+      : 'لتعديل الحصص تحتاج صلاحية «تعديل» في قسم الأعضاء.'}</div>
     <h4 style="margin:18px 0 8px">سجل الاشتراكات</h4>
     <div class="tbl-wrap" style="max-height:280px">
       <table class="tbl">
@@ -792,8 +843,31 @@ function viewMember(key){
   openModal('بيانات العضو', body,
     '<button class="btn" onclick="closeModal()">إغلاق</button>' +
     '<button class="btn" id="mvCard">🎫 كارت + باركود</button>' +
+    (canEditQ ? '<button class="btn btn-accent" id="mvQuotas">💾 حفظ الحصص</button>' : '') +
     (can('notifications','add') ? '<button class="btn btn-accent" id="mvNotify">📣 إرسال إشعار</button>' : '') +
-    (can('members','edit') ? '<button class="btn btn-accent" id="mvEdit">✏️ تعديل البيانات</button>' : ''));
+    (canEditQ ? '<button class="btn btn-accent" id="mvEdit">✏️ تعديل البيانات</button>' : ''));
+  /* تحديث المتبقي فورًا أثناء الكتابة */
+  $$('#modalBody [data-q]').forEach(inp => inp.addEventListener('input', () => {
+    const kk = inp.dataset.q;
+    const t = Number($('#modalBody [data-q="' + kk + '"][data-qf="total"]').value) || 0;
+    const u = Number($('#modalBody [data-q="' + kk + '"][data-qf="used"]').value) || 0;
+    const cell = $('#modalBody [data-ql="' + kk + '"]');
+    if (cell) cell.textContent = Math.max(0, t - u);
+  }));
+  const qb = $('#mvQuotas');
+  if (qb) qb.addEventListener('click', () => {
+    const rec = { updated_at: new Date().toISOString() };
+    let bad = false;
+    QUOTA_KINDS.forEach(k => {
+      const t = Number($('#modalBody [data-q="' + k.key + '"][data-qf="total"]').value);
+      const u = Number($('#modalBody [data-q="' + k.key + '"][data-qf="used"]').value);
+      if (!isFinite(t) || !isFinite(u) || t < 0 || u < 0) bad = true;
+      rec[k.key] = { total: Math.max(0, Math.round(t) || 0), used: Math.max(0, Math.round(u) || 0) };
+    });
+    if (bad){ toast('أرقام غير صحيحة في الحصص', 'err'); return; }
+    quotasDB()[key] = rec;
+    saveDB(); closeModal(); toast('تم حفظ حصص العضو ✅');
+  });
   const b = $('#mvEdit');
   if (b) b.addEventListener('click', () => { closeModal(); editMember(key); });
   const c = $('#mvCard');
@@ -846,6 +920,52 @@ function openAccountForm(key){
     if (!confirm('إلغاء حساب الدخول لهذا العضو؟')) return;
     deleteAccount(existing.phone);
     closeModal(); render(); toast('تم إلغاء الحساب');
+  });
+}
+
+/* إنشاء حساب عضو مباشرة من شاشة «المستخدمون» */
+function openMemberAccPicker(){
+  const list = buildMembers().filter(m => m.phone);
+  if (!list.length){ toast('لا يوجد أعضاء بأرقام تليفونات', 'err'); return; }
+  const opts = list.map((m,i) =>
+    '<option value="' + i + '">' + esc(m.name) + ' — ' + esc(m.phone) +
+    (m.memberNo ? ' (#' + esc(m.memberNo) + ')' : '') + '</option>').join('');
+  const body = `
+    <form id="modalForm" class="form-grid">
+      <div class="full notice">اختر العضو لإنشاء/تحديث حساب دخول له.
+        صلاحيات العضو محدودة: <b>يرى بياناته وإشعاراته وكارته فقط</b> ولا يرى أي قسم إداري.</div>
+      <label class="field full"><span>العضو *</span>
+        <select name="mem" id="accMemSel">${opts}</select></label>
+      <label class="field"><span>رقم التليفون (اسم المستخدم)</span>
+        <input name="phone" id="accPhone" dir="ltr" inputmode="numeric" required></label>
+      <label class="field"><span>كلمة المرور</span>
+        <input name="pass" id="accPass" dir="ltr" value="1234" required></label>
+      <div class="full small mut" id="accHint"></div>
+    </form>`;
+  openModal('➕ إضافة حساب عضو', body,
+    '<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-accent" id="saveMemberAcc">💾 حفظ الحساب</button>');
+  const sel = $('#accMemSel'), phIn = $('#accPhone'), passIn = $('#accPass'), hint = $('#accHint');
+  const sync = () => {
+    const m = list[Number(sel.value)];
+    if (!m) return;
+    phIn.value = m.phone || '';
+    const ex = findAccountByPhone(m.phone);
+    if (ex){ passIn.value = ex.pass; hint.innerHTML = 'لدى هذا العضو حساب موجود — سيتم <b>تحديث</b> كلمة المرور.'; }
+    else { hint.textContent = 'لا يوجد حساب لهذا العضو — سيتم إنشاؤه الآن.'; }
+  };
+  sel.addEventListener('change', sync);
+  sync();
+  $('#saveMemberAcc').addEventListener('click', () => {
+    const m = list[Number(sel.value)];
+    if (!m){ toast('اختر العضو', 'err'); return; }
+    const phone = normPhone(phIn.value);
+    if (!phone){ toast('أدخل رقم التليفون', 'err'); return; }
+    const dup = findAccountByPhone(phone);
+    const cur = m.phone ? findAccountByPhone(m.phone) : null;
+    if (dup && dup !== cur){ toast('رقم التليفون ده مستخدم لحساب آخر', 'err'); return; }
+    const r = createAccountFor({ phone: phone, name: m.name, memberId: m.memberNo }, passIn.value);
+    if (!r.ok){ toast(r.msg, 'err'); return; }
+    closeModal(); render(); toast('تم حفظ حساب العضو — الدخول برقم التليفون ✅');
   });
 }
 
@@ -1987,9 +2107,10 @@ PAGES.users = function(){
   </div>
 
   <div class="panel">
-    <div class="panel-head"><h3>🧍 حسابات الأعضاء (دخول التطبيق)</h3>
+    <div class="panel-head"><h3>🧍 حسابات الأعضاء (العملاء — دخول التطبيق)</h3>
       <div class="toolbar"><span class="sp"></span>
-      <span class="mut small">الدخول برقم التليفون + كلمة المرور</span></div></div>
+      ${canEditUsers ? '<button class="btn btn-accent" id="btnAddMemberAcc">➕ إضافة حساب عضو</button>' : ''}
+      <span class="mut small">صلاحية العضو: بياناته وإشعاراته فقط</span></div></div>
     <div class="tbl-wrap">
       <table class="tbl">
         <thead><tr><th>#</th><th>اسم العضو</th><th>رقم التليفون</th><th>كلمة المرور</th><th>رقم العضوية</th><th>الحالة</th><th></th></tr></thead>
@@ -2003,16 +2124,18 @@ PAGES.users = function(){
             <td class="mono">${esc(a.memberId || '—')}</td>
             <td>${a.active ? '<span class="badge b-ok">فعّال</span>' : '<span class="badge b-bad">موقوف</span>'}</td>
             <td><div class="row-actions">
+              <button class="btn btn-sm" data-acc-view="${a.id}" title="عرض بيانات العضو وحصصه">👁</button>
               <button class="btn btn-sm" data-acc-edit="${a.id}">✏️</button>
               <button class="btn btn-sm btn-danger" data-acc-del="${a.id}">🗑</button>
             </div></td>
           </tr>`).join('')
-          : '<tr><td colspan="7" class="empty"><div class="e-ico">🧍</div>لا توجد حسابات أعضاء بعد — أنشئ حسابًا من زر «حساب الدخول» داخل بيانات أي عضو.</td></tr>'}
+          : '<tr><td colspan="7" class="empty"><div class="e-ico">🧍</div>لا توجد حسابات أعضاء بعد — أنشئ حسابًا من زر «➕ إضافة حساب عضو» أو من زر «حساب الدخول» داخل بيانات أي عضو.</td></tr>'}
         </tbody>
       </table>
     </div>
     <div class="panel-body" style="border-top:1px solid var(--line)">
-      <div class="small mut">لإنشاء حساب: افتح صف العضو من شاشة «الأعضاء» ← 👁 ← 🔑 حساب الدخول.</div>
+      <div class="small mut">العضو يدخل برقم التليفون + كلمة المرور، ولا يرى إلا <b>بياناته وإشعاراته وكارته</b> — لا يرى أي قسم إداري.
+        للتعديل: زر ✏️ · لعرض بياناته وحصصه: زر 👁.</div>
     </div>
   </div>
 
@@ -2039,6 +2162,14 @@ PAGES.users = function(){
 
 AFTER.users = function(){
   const a = $('#btnAddUser'); if (a) a.addEventListener('click', () => openUserForm(null));
+  const ba = $('#btnAddMemberAcc'); if (ba) ba.addEventListener('click', openMemberAccPicker);
+  $$('[data-acc-view]').forEach(b => b.addEventListener('click', () => {
+    const acc = memberAccounts().find(x => String(x.id) === String(b.dataset.accView));
+    if (!acc) return;
+    const m = findMemberForAccount(acc);
+    if (!m){ toast('لا يوجد سجل عضو مطابق لهذا الحساب (تليفون/رقم عضوية)', 'err'); return; }
+    viewMember(m.key);
+  }));
   $$('[data-edit-user]').forEach(b => b.addEventListener('click', () => openUserForm(Number(b.dataset.editUser))));
   $$('[data-del-user]').forEach(b => b.addEventListener('click', () => {
     const id = Number(b.dataset.delUser);
@@ -2803,6 +2934,8 @@ PAGES.portal = function(){
   const m = currentMemberRecord();
   if (!m) return portalNoAccess();
   const days = m.endDate ? daysBetween(todayISO(), m.endDate) : null;
+  const q = quotaOf(m.key);
+  const qHas = quotaHasAny(q);
   const txs = DB.transactions.filter(t => memberKey(t) === m.key)
     .sort((a,b) => (b.date||'').localeCompare(a.date||''));
   const notifs = memberNotifs();
@@ -2831,6 +2964,23 @@ PAGES.portal = function(){
       <div class="k-vl mono">${fmt(m.paid)}</div></div>
     <div class="kpi ${m.due > 0 ? 'k-red' : ''}"><span class="k-ico">⏰</span><div class="k-lb">المتبقي عليك</div>
       <div class="k-vl mono">${fmt(m.due)}</div></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h3>🧖 حصصي المتبقية</h3>
+      <span class="mut small">${qHas ? 'يُحدَّث من طرف الإدارة' : ''}</span></div>
+    <div class="panel-body">
+      ${qHas ? '<div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">' +
+        QUOTA_KINDS.map(k => {
+          const r = q[k.key], left = quotaLeft(r);
+          return `<div class="kpi ${left === 0 && (r.total > 0 || r.used > 0) ? 'k-red' : 'k-green'}">
+            <span class="k-ico">${k.ico}</span>
+            <div class="k-lb">${esc(k.label)}</div>
+            <div class="k-vl mono">${left}</div>
+            <div class="k-sub">مستخدم ${r.used} من ${r.total}</div></div>`;
+        }).join('') + '</div>'
+        : '<div class="empty"><div class="e-ico">🧖</div>لم يتم تخصيص حصص (سونا / بخار / InBody / جلسات مجانية) لحسابك بعد — تواصل مع الاستقبال.</div>'}
+    </div>
   </div>
 
   <div class="grid2">
