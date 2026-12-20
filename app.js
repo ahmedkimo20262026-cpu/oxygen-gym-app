@@ -61,7 +61,39 @@ const DEFAULT_USERS = [
   { id:5, username:'reception', pass:'reception123', name:'الاستقبال',    role:'reception', active:true }
 ];
 
-const MONTH_LABEL = { 10:'أكتوبر', 11:'نوفمبر', 12:'ديسمبر' };
+const MONTH_LABEL = { 1:'يناير', 2:'فبراير', 3:'مارس', 4:'ابريل', 5:'مايو', 6:'يونيو',
+                      7:'يوليو', 8:'اغسطس', 9:'سبتمبر', 10:'أكتوبر', 11:'نوفمبر', 12:'ديسمبر' };
+const MONTH_EN = ['','January','February','March','April','May','June','July','August','September','October','November','December'];
+function pad2(n){ n = Number(n)||0; return (n < 10 ? '0' : '') + n; }
+/* الفترة = 'YYYY-MM' (مع بقاء month رقمي لتوافق البيانات القديمة) */
+function periodOf(x){
+  if (!x) return '';
+  if (x.year && x.month) return Number(x.year) + '-' + pad2(x.month);
+  if (x.date && String(x.date).length >= 7) return String(x.date).slice(0, 7);
+  if (x.month) return String(x.month);
+  return '';
+}
+function periodLabel(p){
+  if (!p || p === 'all') return 'كل الشهور';
+  const s = String(p);
+  if (s.indexOf('-') > 0){
+    const parts = s.split('-');
+    return (MONTH_LABEL[Number(parts[1])] || parts[1]) + ' ' + parts[0];
+  }
+  return MONTH_LABEL[Number(s)] || s;
+}
+function periodShort(p){
+  const s = String(p || '');
+  const mo = s.indexOf('-') > 0 ? Number(s.split('-')[1]) : Number(s);
+  return MONTH_LABEL[mo] || s;
+}
+function periodBadge(x){ const p = periodOf(x); return p ? periodLabel(p) : '—'; }
+function dataPeriods(){
+  const set = new Set();
+  DB.transactions.forEach(t => { const p = periodOf(t); if (p) set.add(p); });
+  DB.expenses.forEach(e => { const p = periodOf(e); if (p) set.add(p); });
+  return Array.from(set).sort();
+}
 const PAY_METHODS = [
   { key:'cash',     label:'كاش',          color:'#22c55e' },
   { key:'visa',     label:'فيزا',         color:'#3b82f6' },
@@ -101,6 +133,61 @@ function normPhone(s){ return String(s||'').replace(/[^\d]/g,''); }
 function canonPhone(s){ return normPhone(s).replace(/^0+/, ''); }
 
 /* ---------------------------------------------------------
+   بحث موحّد «متطابق» — يُوحَّد النص العربي والإنجليزي والأرقام
+   حتى يعطي نفس النتيجة مهما اختلفت الهمزات/التاء المربوطة/الألف
+--------------------------------------------------------- */
+function normText(s){
+  return String(s == null ? '' : s)
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, '')   /* تشكيل + تطويل */
+    .replace(/[\u0623\u0625\u0622\u0671\u0627]/g, '\u0627') /* أ إ آ ٱ ا → ا */
+    .replace(/\u0649/g, '\u064A')                  /* ى → ي */
+    .replace(/\u0629/g, '\u0647')                  /* ة → ه */
+    .replace(/\u0624/g, '\u0648')                  /* ؤ → و */
+    .replace(/\u0626/g, '\u064A')                  /* ئ → ي */
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+/* حقل واحد يطابق النص (عربي/إنجليزي) أو الأرقام (تليفون/رقم عضوية) */
+function fieldHit(q, nq, cq, val){
+  const p = val == null ? '' : String(val);
+  if (nq && normText(p).indexOf(nq) >= 0) return true;
+  if (cq.length >= 3){
+    const cp = canonPhone(p);
+    if (cp.length >= cq.length && cp.indexOf(cq) >= 0) return true;
+  }
+  return false;
+}
+/* q = نص البحث ، parts = الحقول المراد البحث فيها */
+function matchQuery(q, parts){
+  const nq = normText(q);
+  if (!nq) return true;
+  const cq = canonPhone(q);
+  for (const raw of (parts || [])){ if (fieldHit(q, nq, cq, raw)) return true; }
+  return false;
+}
+function queryParts(q){ return { nq: normText(q), cq: canonPhone(q) }; }
+/* مطابقة تامة (للفتح المباشر من شريط البحث / الباركود) */
+function matchExact(q, parts){
+  const nq = normText(q);
+  if (!nq) return false;
+  const cq = canonPhone(q);
+  for (const raw of (parts || [])){
+    const p = raw == null ? '' : String(raw);
+    if (normText(p) === nq) return true;
+    if (cq.length >= 3 && canonPhone(p) === cq) return true;
+  }
+  return false;
+}
+function memberSearchFields(m){
+  return [m.name, m.phone, m.memberNo, (m.types||[]).join(' '), (m.packages||[]).join(' ')];
+}
+function findMembers(q){
+  if (!normText(q)) return [];
+  return buildMembers().filter(m => matchQuery(q, memberSearchFields(m)));
+}
+
+/* ---------------------------------------------------------
    Database
 --------------------------------------------------------- */
 let DB = null;
@@ -108,11 +195,15 @@ let USER = null;
 let PAGE = 'dashboard';
 const UI = { memberQuery:'', memberStatus:'all', memberType:'all',
              txMonth:'all', txQuery:'', exMonth:'all', payMonth:'all',
-             reportMonth:'10', attQuery:'' };
+             reportMonth:'all', attQuery:'' };
+
+/* إصدار البيانات المضمّنة — يُستبدل transactions/expenses تلقائيًا عند تغيّره مع الحفاظ على باقي البيانات */
+const SEED_VERSION = 2;
 
 function defaultDB(){
   const roles = JSON.parse(JSON.stringify(DEFAULT_ROLES));
   return {
+    seedVersion: SEED_VERSION,
     settings: Object.assign({}, DEFAULT_SETTINGS),
     users: JSON.parse(JSON.stringify(DEFAULT_USERS)),
     roles: roles,
@@ -153,7 +244,18 @@ function loadDB(){
     const raw = localStorage.getItem(STORE_KEY);
     if (raw){
       const db = JSON.parse(raw);
-      if (db && db.users && db.transactions) return migrateDB(db);
+      if (db && db.users && db.transactions){
+        migrateDB(db);
+        /* تحديث البيانات المضمّنة (حسابات.xlsx) مع الحفاظ على الحسابات والإشعارات والحصص والصلاحيات */
+        if (Number(db.seedVersion) !== SEED_VERSION && window.SEED){
+          db.transactions = (SEED.transactions || []).map(o => Object.assign({}, o));
+          db.expenses     = (SEED.expenses     || []).map(o => Object.assign({}, o));
+          if (db.seq){ db.seq.tx = 0; db.seq.ex = 0; }
+          db.seedVersion = SEED_VERSION;
+          try{ localStorage.setItem(STORE_KEY, JSON.stringify(db)); }catch(e){}
+        }
+        return db;
+      }
     }
   }catch(e){ console.warn('loadDB', e); }
   const db = defaultDB();
@@ -249,7 +351,7 @@ function buildMembers(){
     if (t.duration) m.packages.push(t.duration);
     if (t.discount) m.discount.add(t.discount);
     [t.doneCoach, t.withCoach, t.rotation].forEach(c => { if (c) m.coaches.add(c); });
-    if (t.month) m.months.add(t.month);
+    if (t.month || t.date) m.months.add(periodOf(t));
     m.sessions += Number(t.sessions)||0;
   }
   const out = Array.from(map.values());
@@ -523,8 +625,8 @@ const AFTER = {};
 
 function sum(arr, f){ return arr.reduce((a, b) => a + (Number(f(b)) || 0), 0); }
 function txPaid(t){ return (Number(t.cash)||0) + (Number(t.visa)||0) + (Number(t.instapay)||0) + (Number(t.vodafone)||0); }
-function monthTx(m){ return DB.transactions.filter(t => !m || String(t.month) === String(m)); }
-function monthEx(m){ return DB.expenses.filter(e => !m || String(e.month) === String(m)); }
+function monthTx(m){ const p = (!m || m === 'all') ? null : String(m); return DB.transactions.filter(t => !p || periodOf(t) === p); }
+function monthEx(m){ const p = (!m || m === 'all') ? null : String(m); return DB.expenses.filter(e => !p || periodOf(e) === p); }
 function exTotal(e){ return (Number(e.cash)||0)+(Number(e.visa)||0)+(Number(e.instapay)||0)+(Number(e.vodafone)||0)+(Number(e.advance)||0)+(Number(e.salaries)||0)+(Number(e.paidFromRemaining)||0); }
 function salesTotal(list){ return sum(list, t => Number(t.amount)||0); }
 function expensesTotal(list){ return sum(list, exTotal); }
@@ -533,7 +635,9 @@ function methodTotals(list){
 }
 function monthOptions(sel, withAll){
   let h = withAll ? '<option value="all">كل الشهور</option>' : '';
-  [10,11,12].forEach(m => { h += '<option value="' + m + '"' + (String(sel) === String(m) ? ' selected' : '') + '>' + MONTH_LABEL[m] + ' ' + DB.settings.seasonYear + '</option>'; });
+  const ps = dataPeriods().slice().reverse();
+  if (!withAll && ps.length && ps.indexOf(String(sel)) < 0) sel = ps[0];
+  ps.forEach(p => { h += '<option value="' + p + '"' + (String(sel) === p ? ' selected' : '') + '>' + periodLabel(p) + '</option>'; });
   return h;
 }
 function typeBadge(t){
@@ -553,8 +657,9 @@ PAGES.dashboard = function(){
   const expired= ms.filter(m => m.status === 'expired').length;
   const txs = DB.transactions, exps = DB.expenses;
 
-  const salesByMonth = [10,11,12].map(m => ({ label:MONTH_LABEL[m], value: salesTotal(monthTx(m)) }));
-  const expByMonth   = [10,11,12].map(m => ({ label:MONTH_LABEL[m], value: expensesTotal(monthEx(m)) }));
+  const periods = dataPeriods();
+  const salesByMonth = periods.map(p => ({ label:periodShort(p), value: salesTotal(monthTx(p)) }));
+  const expByMonth   = periods.map(p => ({ label:periodShort(p), value: expensesTotal(monthEx(p)) }));
   const totalSales = sum(txs, t => Number(t.amount)||0);
   const totalExp   = expensesTotal(exps);
   const methods    = methodTotals(txs);
@@ -634,7 +739,7 @@ PAGES.dashboard = function(){
           <td class="num">${fmt(t.amount)}</td>
           <td class="num" style="color:#7ef0a8">${fmt(txPaid(t))}</td>
           <td class="num" style="color:#ff9d9d">${fmt(t.remaining)}</td>
-          <td><span class="badge b-mut">${MONTH_LABEL[t.month]||'—'}</span></td>
+          <td><span class="badge b-mut">${periodBadge(t)}</span></td>
         </tr>`).join('')}
         </tbody>
       </table>
@@ -647,14 +752,11 @@ PAGES.dashboard = function(){
 ========================================================= */
 PAGES.members = function(){
   const all = buildMembers();
-  const q = UI.memberQuery.trim().toLowerCase();
+  const q = UI.memberQuery.trim();
   let list = all.filter(m => {
     if (UI.memberStatus !== 'all' && m.status !== UI.memberStatus) return false;
     if (UI.memberType !== 'all' && m.types.indexOf(UI.memberType) < 0) return false;
-    if (q){
-      const hay = (m.name + ' ' + m.phone + ' ' + m.memberNo).toLowerCase();
-      if (hay.indexOf(q) < 0) return false;
-    }
+    if (q && !matchQuery(q, memberSearchFields(m))) return false;
     return true;
   });
 
@@ -836,7 +938,7 @@ function viewMember(key){
         <tbody>${txs.map(t => `<tr>
           <td>${fmtDate(t.date)}</td><td>${esc(t.duration||'—')}</td>
           <td class="num">${fmt(t.amount)}</td><td class="num">${fmt(t.remaining)}</td>
-          <td><span class="badge b-mut">${MONTH_LABEL[t.month]||'—'}</span></td></tr>`).join('')}
+          <td><span class="badge b-mut">${periodBadge(t)}</span></td></tr>`).join('')}
         </tbody>
       </table>
     </div>`;
@@ -1014,9 +1116,11 @@ const PACKAGES = ['12MON+3MONFREE','12MON+1MONFREE+1MONFREZZE','12MONTHS','6MONT
   'GX 1MONTH 12SES','DAYUSE','INBODY','3MON+25SES','6MON+15SES','12MON+40SES'];
 
 PAGES.subscriptions = function(){
-  const q = UI.txQuery.trim().toLowerCase();
+  const q = UI.txQuery.trim();
   let list = monthTx(UI.txMonth === 'all' ? null : UI.txMonth);
-  if (q) list = list.filter(t => (t.name + ' ' + t.phone + ' ' + (t.duration||'') + ' ' + (t.discount||'')).toLowerCase().indexOf(q) >= 0);
+  if (q) list = list.filter(t => matchQuery(q, [t.name, t.phone, t.memberId, t.duration, t.type,
+                                                t.discount, t.note, t.accountSales, t.doneCoach,
+                                                t.withCoach, t.date]));
   list = list.slice().sort((a,b) => (b.date||'').localeCompare(a.date||''));
 
   const canAdd = can('subscriptions','add');
@@ -1066,7 +1170,7 @@ PAGES.subscriptions = function(){
             <td class="num">${t.vodafone ? fmt(t.vodafone) : '—'}</td>
             <td class="num" style="color:${t.remaining>0?'#ff9d9d':'#8ea0bd'}">${fmt(t.remaining)}</td>
             <td class="nowrap">${e ? fmtDate(e) : '—'}</td>
-            <td><span class="badge b-mut">${MONTH_LABEL[t.month]||'—'}</span></td>
+            <td><span class="badge b-mut">${periodBadge(t)}</span></td>
             <td><div class="row-actions">
               ${canEd ? '<button class="btn btn-sm" data-edit-tx="' + t.id + '">✏️</button>' : ''}
               ${canDel ? '<button class="btn btn-sm btn-danger" data-del-tx="' + t.id + '">🗑</button>' : ''}
@@ -1106,7 +1210,7 @@ AFTER.subscriptions = function(){
 
 function openTxForm(id){
   const t = id ? DB.transactions.find(x => x.id === id) : null;
-  const defMonth = t ? t.month : (UI.txMonth !== 'all' ? Number(UI.txMonth) : 12);
+  const defMonth = t ? (periodOf(t) || '') : (UI.txMonth !== 'all' ? String(UI.txMonth) : (dataPeriods().slice(-1)[0] || ''));
   const v = (k, d) => esc(t && t[k] != null ? t[k] : (d == null ? '' : d));
   const body = `
   <form id="modalForm" class="form-grid">
@@ -1127,7 +1231,7 @@ function openTxForm(id){
     <label class="field"><span>نوع الخصم</span><input name="discount" value="${v('discount')}" placeholder="BASIC / RENEW / VIP..."></label>
     <label class="field"><span>المبلغ الإجمالي *</span><input type="number" name="amount" min="0" step="1" value="${v('amount', 0)}" required></label>
     <label class="field"><span>الشهر</span>
-      <select name="month">${[10,11,12].map(m => '<option value="' + m + '"' + (String(defMonth)===String(m)?' selected':'') + '>' + MONTH_LABEL[m] + '</option>').join('')}</select></label>
+      <select name="month">${dataPeriods().slice().reverse().map(p => '<option value="' + p + '"' + (String(defMonth)===p ? ' selected' : '') + '>' + periodLabel(p) + '</option>').join('')}</select></label>
 
     <div class="sec-title">التحصيل</div>
     <label class="field"><span>كاش</span><input type="number" name="cash" min="0" step="1" value="${v('cash',0)}"></label>
@@ -1169,7 +1273,8 @@ function openTxForm(id){
       memberId: f.memberId.value.trim(), type: f.type.value,
       duration: f.duration.value.trim(), date: f.date.value,
       endDate: f.endDate.value || null, discount: f.discount.value.trim(),
-      amount: Number(f.amount.value)||0, month: Number(f.month.value),
+      amount: Number(f.amount.value)||0, month: Number(String(f.month.value).split('-')[1])||0,
+      year: Number(String(f.month.value).split('-')[0])||null,
       cash: Number(f.cash.value)||0, visa: Number(f.visa.value)||0,
       instapay: Number(f.instapay.value)||0, vodafone: Number(f.vodafone.value)||0,
       remaining: Number(f.remaining.value)||0,
@@ -1209,8 +1314,8 @@ PAGES.attendance = function(){
   const date = UI.attDate || todayISO();
   const list = DB.attendance.filter(a => a.date === date)
     .slice().sort((a,b) => (b.time||'').localeCompare(a.time||''));
-  const q = UI.attQuery.trim().toLowerCase();
-  const filtered = q ? list.filter(a => (a.name + ' ' + a.phone).toLowerCase().indexOf(q) >= 0) : list;
+  const q = UI.attQuery.trim();
+  const filtered = q ? list.filter(a => matchQuery(q, [a.name, a.phone, a.memberNo, a.note])) : list;
 
   return `
   <div class="kpis">
@@ -1600,7 +1705,7 @@ PAGES.payments = function(){
   const txs = monthTx(m).filter(t => txPaid(t) > 0 || Number(t.remaining) > 0);
   const mt = methodTotals(monthTx(m));
   const due = sum(monthTx(m), t => Number(t.remaining)||0);
-  const manual = DB.payments.filter(p => !m || String(p.month) === String(m))
+  const manual = DB.payments.filter(p => !m || periodOf(p) === String(m))
     .slice().sort((a,b) => (b.date||'').localeCompare(a.date||''));
   const canAdd = can('payments','add');
   const canDel = can('payments','delete');
@@ -1610,7 +1715,7 @@ PAGES.payments = function(){
     ${mt.map((x,i) => `<div class="kpi ${['k-green','k-blue','k-purple','k-yellow'][i]}">
       <span class="k-ico">${['💵','💳','📱','📲'][i]}</span>
       <div class="k-lb">${x.label}</div><div class="k-vl mono">${fmt(x.value)}</div>
-      <div class="k-sub">${m ? MONTH_LABEL[m] : 'كل الشهور'}</div></div>`).join('')}
+      <div class="k-sub">${m ? periodLabel(m) : 'كل الشهور'}</div></div>`).join('')}
     <div class="kpi k-red"><span class="k-ico">⏰</span><div class="k-lb">إجمالي المتبقي</div>
       <div class="k-vl mono">${fmt(due)}</div></div>
   </div>
@@ -1698,7 +1803,7 @@ function openPayForm(){
       <select name="method">${PAY_METHODS.map(p => '<option value="' + p.key + '">' + p.label + '</option>').join('')}</select></label>
     <label class="field"><span>المبلغ *</span><input type="number" name="amount" min="1" step="1" required></label>
     <label class="field"><span>التاريخ</span><input type="date" name="date" value="${todayISO()}"></label>
-    <label class="field"><span>الشهر</span><select name="month">${[10,11,12].map(m => '<option value="' + m + '"' + (String(UI.payMonth)===String(m)?' selected':'') + '>' + MONTH_LABEL[m] + '</option>').join('')}</select></label>
+    <label class="field"><span>الشهر</span><select name="month">${dataPeriods().slice().reverse().map(p => '<option value="' + p + '"' + (String(UI.payMonth)===p ? ' selected' : '') + '>' + periodLabel(p) + '</option>').join('')}</select></label>
     <label class="field full"><span>ملاحظات</span><input name="note" placeholder="دفعة مقدمة / سداد متبقي..."></label>
   </form>
   <div class="notice" style="margin-top:12px">سيتم إضافة المبلغ إلى أقرب اشتراك للمعضو لديه متبقي، وتسجيل الدفعة في السجل.</div>`;
@@ -1730,7 +1835,8 @@ function openPayForm(){
     DB.payments.push({
       id: ++DB.seq.pay || uid(), txId: target ? target.id : null, name: m.name, phone: m.phone,
       method: mk.key, methodLabel: mk.label, amount: amount, date: f.date.value,
-      month: Number(f.month.value), note: f.note.value.trim()
+      month: Number(String(f.month.value).split('-')[1])||0,
+      year: Number(String(f.month.value).split('-')[0])||null, note: f.note.value.trim()
     });
     saveDB(); closeModal(); render(); toast('تم تسجيل الدفعة ✅');
   });
@@ -1741,8 +1847,8 @@ function openPayForm(){
 ========================================================= */
 PAGES.expenses = function(){
   const list = monthEx(UI.exMonth === 'all' ? null : UI.exMonth);
-  const q = (UI.exQuery||'').trim().toLowerCase();
-  const filtered = q ? list.filter(e => String(e.desc).toLowerCase().indexOf(q) >= 0) : list;
+  const q = (UI.exQuery||'').trim();
+  const filtered = q ? list.filter(e => matchQuery(q, [e.desc, e.date, e.month ? ('M' + e.month + '/' + e.year) : ''])) : list;
   const canAdd = can('expenses','add'), canEd = can('expenses','edit'), canDel = can('expenses','delete');
   const t = k => sum(filtered, e => Number(e[k])||0);
 
@@ -1786,7 +1892,7 @@ PAGES.expenses = function(){
           <td class="num">${e.salaries?fmt(e.salaries):'—'}</td>
           <td class="num">${e.paidFromRemaining?fmt(e.paidFromRemaining):'—'}</td>
           <td class="num"><b>${fmt(exTotal(e))}</b></td>
-          <td><span class="badge b-mut">${MONTH_LABEL[e.month]||'—'}</span></td>
+          <td><span class="badge b-mut">${periodBadge(e)}</span></td>
           <td><div class="row-actions">
             ${canEd ? '<button class="btn btn-sm" data-edit-ex="' + e.id + '">✏️</button>' : ''}
             ${canDel ? '<button class="btn btn-sm btn-danger" data-del-ex="' + e.id + '">🗑</button>' : ''}
@@ -1834,7 +1940,7 @@ function openExForm(id){
     <label class="field"><span>الرواتب</span><input type="number" name="salaries" step="1" value="${v('salaries')}"></label>
     <label class="field"><span>مدفوع من المتبقيات</span><input type="number" name="paidFromRemaining" step="1" value="${v('paidFromRemaining')}"></label>
     <label class="field"><span>الشهر</span>
-      <select name="month">${[10,11,12].map(m => '<option value="' + m + '"' + (e && String(e.month)===String(m) ? ' selected' : (String(UI.exMonth)===String(m)?' selected':'')) + '>' + MONTH_LABEL[m] + '</option>').join('')}</select></label>
+      <select name="month">${dataPeriods().slice().reverse().map(p => '<option value="' + p + '"' + ((e && periodOf(e)===p) || (!e && String(UI.exMonth)===p) ? ' selected' : '') + '>' + periodLabel(p) + '</option>').join('')}</select></label>
   </form>`;
   openModal(e ? 'تعديل مصروف' : 'إضافة مصروف', body,
     '<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-accent" id="saveEx">💾 حفظ</button>');
@@ -1842,7 +1948,8 @@ function openExForm(id){
     const f = $('#modalForm');
     const desc = f.desc.value.trim();
     if (!desc){ toast('بيان المصروف مطلوب', 'err'); return; }
-    const rec = { desc: desc, month: Number(f.month.value) };
+    const rec = { desc: desc, month: Number(String(f.month.value).split('-')[1])||0,
+                  year: Number(String(f.month.value).split('-')[0])||null };
     ['cash','visa','instapay','vodafone','advance','salaries','paidFromRemaining'].forEach(k => rec[k] = Number(f[k].value)||0);
     if (e) Object.assign(e, rec);
     else { rec.id = uid(); DB.expenses.push(rec); }
@@ -1868,7 +1975,7 @@ PAGES.coaches = function(){
     const k = name.toUpperCase().replace(/\s+/g,'');
     if (!staffMap.has(k)) staffMap.set(k, { name:name, roles:new Set(), count:0, value:0, months:new Set() });
     const s = staffMap.get(k);
-    s.roles.add(role); s.count++; s.value += Number(t.amount)||0; if (t.month) s.months.add(t.month);
+    s.roles.add(role); s.count++; s.value += Number(t.amount)||0; if (t.month || t.date) s.months.add(periodOf(t));
   };
   txs.forEach(t => {
     push(t.accountSales, 'حساب البيع', t);
@@ -1919,7 +2026,7 @@ PAGES.coaches = function(){
           <td>${Array.from(s.roles).map(r => '<span class="badge ' + roleColor(r) + '">' + esc(r) + '</span>').join(' ')}</td>
           <td class="num">${fmt(s.count)}</td>
           <td class="num" style="color:#7ef0a8">${fmt(s.value)}</td>
-          <td>${s.months.map(m => '<span class="badge b-mut">' + (MONTH_LABEL[m]||m) + '</span>').join(' ')}</td>
+          <td>${s.months.map(m => '<span class="badge b-mut">' + periodLabel(m) + '</span>').join(' ')}</td>
           <td><div class="meter"><i style="width:${Math.max(3, s.value/maxVal*100)}%;background:linear-gradient(90deg,var(--blue),#60a5fa)"></i></div></td>
         </tr>`).join('') : noRow(7)}
         </tbody>
@@ -1932,13 +2039,15 @@ PAGES.coaches = function(){
    التقارير
 ========================================================= */
 PAGES.reports = function(){
-  const m = UI.reportMonth;
+  const ps = dataPeriods();
+  let m = UI.reportMonth;
+  if (!m || m === 'all' || ps.indexOf(String(m)) < 0) m = ps[ps.length-1] || 'all';
   const txs = monthTx(m), exps = monthEx(m);
   const sales = salesTotal(txs), exp = expensesTotal(exps);
   const mt = methodTotals(txs);
   const due = sum(txs, t => Number(t.remaining)||0);
 
-  const rows = [10,11,12].map(mm => {
+  const rows = dataPeriods().map(mm => {
     const t2 = monthTx(mm), e2 = monthEx(mm);
     const s2 = salesTotal(t2), x2 = expensesTotal(e2);
     return { m:mm, sales:s2, cash:sum(t2,t=>t.cash), visa:sum(t2,t=>t.visa),
@@ -1964,9 +2073,9 @@ PAGES.reports = function(){
   </div>
 
   <div class="kpis">
-    <div class="kpi k-green"><span class="k-ico">💰</span><div class="k-lb">مبيعات ${MONTH_LABEL[m]}</div>
+    <div class="kpi k-green"><span class="k-ico">💰</span><div class="k-lb">مبيعات ${periodLabel(m)}</div>
       <div class="k-vl mono">${fmt(sales)}</div><div class="k-sub">${fmt(txs.length)} عملية</div></div>
-    <div class="kpi k-red"><span class="k-ico">🧾</span><div class="k-lb">مصروفات ${MONTH_LABEL[m]}</div>
+    <div class="kpi k-red"><span class="k-ico">🧾</span><div class="k-lb">مصروفات ${periodLabel(m)}</div>
       <div class="k-vl mono">${fmt(exp)}</div><div class="k-sub">${fmt(exps.length)} بند</div></div>
     <div class="kpi k-blue"><span class="k-ico">📈</span><div class="k-lb">صافي الربح</div>
       <div class="k-vl mono">${fmt(sales-exp)}</div></div>
@@ -1978,7 +2087,7 @@ PAGES.reports = function(){
 
   <div class="grid2">
     <div class="panel">
-      <div class="panel-head"><h3>💳 طرق الدفع — ${MONTH_LABEL[m]}</h3></div>
+      <div class="panel-head"><h3>💳 طرق الدفع — ${periodLabel(m)}</h3></div>
       <div class="panel-body">${donut(mt, 'المحصّل', sum(mt, x=>x.value))}</div>
     </div>
     <div class="panel">
@@ -1995,7 +2104,7 @@ PAGES.reports = function(){
   </div>
 
   <div class="panel">
-    <div class="panel-head"><h3>📊 مقارنة شهرية — الموسم ${DB.settings.seasonYear}</h3></div>
+    <div class="panel-head"><h3>📊 مقارنة شهرية</h3></div>
     <div class="tbl-wrap">
       <table class="tbl">
         <thead><tr><th>الشهر</th><th class="num">عمليات</th><th class="num">المبيعات</th>
@@ -2004,7 +2113,7 @@ PAGES.reports = function(){
           <th class="num">المصروفات</th><th class="num">صافي الربح</th></tr></thead>
         <tbody>
         ${rows.map(r => `<tr${String(r.m)===String(m)?' style="background:#1b2842"':''}>
-          <td><b>${MONTH_LABEL[r.m]}</b></td>
+          <td><b>${periodLabel(r.m)}</b></td>
           <td class="num">${fmt(r.txs)}</td>
           <td class="num"><b>${fmt(r.sales)}</b></td>
           <td class="num">${fmt(r.cash)}</td>
@@ -2032,7 +2141,7 @@ PAGES.reports = function(){
   </div>
 
   <div class="panel">
-    <div class="panel-head"><h3>🏷️ مبيعات حسب نوع الخصم — ${MONTH_LABEL[m]}</h3></div>
+    <div class="panel-head"><h3>🏷️ مبيعات حسب نوع الخصم — ${periodLabel(m)}</h3></div>
     <div class="panel-body">
       <div class="stat-row">
         ${topDisc.map(d => `<div class="stat-box"><div class="s-lb">${esc(d[0])}</div>
@@ -2420,16 +2529,16 @@ function exportTxCsv(){
   const rows = [['التاريخ','الاسم','التليفون','الباقة','النوع','الخصم','المبلغ','كاش','فيزا','انستا باي','فودافون كاش','المتبقي','الانتهاء','الشهر','حساب البيع','الكوتش','ملاحظات']];
   monthTx(UI.txMonth === 'all' ? null : UI.txMonth).forEach(t => rows.push([
     t.date, t.name, t.phone, t.duration, t.type, t.discount, t.amount, t.cash, t.visa, t.instapay,
-    t.vodafone, t.remaining, txEnd(t), MONTH_LABEL[t.month], t.accountSales, t.doneCoach, t.note]));
+    t.vodafone, t.remaining, txEnd(t), periodLabel(periodOf(t)), t.accountSales, t.doneCoach, t.note]));
   download('subscriptions-' + todayISO() + '.csv', toCsv(rows), 'text/csv');
   toast('تم تصدير الاشتراكات');
 }
 function exportReportCsv(){
   const rows = [['الشهر','عمليات','المبيعات','كاش','فيزا','انستا باي','فودافون كاش','المتبقي','المصروفات','صافي الربح']];
-  [10,11,12].forEach(m => {
+  dataPeriods().forEach(m => {
     const t = monthTx(m), e = monthEx(m);
     const s = salesTotal(t), x = expensesTotal(e);
-    rows.push([MONTH_LABEL[m], t.length, s, sum(t,x=>x.cash), sum(t,x=>x.visa), sum(t,x=>x.instapay),
+    rows.push([periodLabel(m), t.length, s, sum(t,x=>x.cash), sum(t,x=>x.visa), sum(t,x=>x.instapay),
       sum(t,x=>x.vodafone), sum(t,x=>x.remaining), x, s-x]);
   });
   download('report-' + todayISO() + '.csv', toCsv(rows), 'text/csv');
@@ -2506,6 +2615,7 @@ function importCsvText(text){
     const months = getMonthsFrom(dur);
     const rec = {
       id: uid() + i, month: Number(String(date).split('-')[1]) || 12,
+      year: Number(String(date).split('-')[0]) || null,
       memberId: String(c[CSV_HEADERS.memberId]||'').trim(), name: normName(name),
       amount: num(CSV_HEADERS.amount), duration: dur, date: date,
       endDate: months != null ? addMonths(date, months) : null,
@@ -3198,8 +3308,9 @@ function handleScanResult(code){
   const v = String(code).trim();
   const list = buildMembers();
   let m = list.find(x => x.memberNo && String(x.memberNo).trim().toUpperCase() === v.toUpperCase());
-  if (!m) m = list.find(x => canonPhone(x.phone) && canonPhone(x.phone) === canonPhone(v));
-  if (!m) m = list.find(x => String(x.name).trim() === v);
+  if (!m) m = list.find(x => canonPhone(x.phone) && canonPhone(x.phone) === canonPhone(v) && canonPhone(v).length >= 3);
+  if (!m) m = list.find(x => x.name && normText(x.name) === normText(v));
+  if (!m){ const hits = findMembers(v); if (hits.length === 1) m = hits[0]; }
   if (m){
     if (isMember()){ PAGE = 'portal'; renderNav(); render(); }
     else if (can('members','view')) viewMember(m.key);
@@ -3237,10 +3348,26 @@ function wireGlobal(){
     if (e.key !== 'Enter') return;
     const q = gs.value.trim();
     if (!q) return;
-    UI.memberQuery = q;
-    if (can('members','view')) go('members');
-    else toast('ليس لديك صلاحية لعرض الأعضاء', 'err');
     gs.value = '';
+    if (isMember()){
+      UI.memberQuery = q;
+      if (can('members','view')) go('members');
+      return;
+    }
+    /* 1) مطابقة تامة لاسم/تليفون/رقم عضوية → فتح العضو مباشرة */
+    const hits = findMembers(q);
+    const exact = hits.filter(m => matchExact(q, [m.name, m.phone, m.memberNo]));
+    if (exact.length === 1 && can('members','view')){ viewMember(exact[0].key); return; }
+    /* 2) نتائج جزئية → قائمة الأعضاء بالفلتر */
+    if (hits.length && can('members','view')){ UI.memberQuery = q; go('members'); return; }
+    /* 3) لا يوجد عضو → البحث في الاشتراكات */
+    if (can('subscriptions','view')){
+      UI.txQuery = q; UI.txMonth = 'all'; go('subscriptions');
+      if (!hits.length) toast('نتائج البحث في الاشتراكات', 'ok');
+      return;
+    }
+    if (can('members','view')){ UI.memberQuery = q; go('members'); return; }
+    toast('ليس لديك صلاحية للبحث', 'err');
   });
 
   const sb = $('#scanBtn');
