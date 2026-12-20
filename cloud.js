@@ -6,6 +6,45 @@
 
 const CLOUD_CFG = Object.assign({ url: '', anonKey: '' }, window.CLOUD || {});
 const SYNC_KEY = 'gym_sync_v1';
+const CLOUD_CFG_KEY = 'gym_cloud_cfg_v1';
+
+/* إعدادات مدخلة من داخل التطبيق (تحفظ على هذا الجهاز) — بتسبق config.js */
+try{
+  const saved = JSON.parse(localStorage.getItem(CLOUD_CFG_KEY) || 'null');
+  if (saved && saved.url) CLOUD_CFG.url = String(saved.url).trim();
+  if (saved && saved.anonKey) CLOUD_CFG.anonKey = String(saved.anonKey).trim();
+}catch(e){}
+
+/* حفظ المفاتيح من واجهة الإعدادات */
+function cloudCfgSave(url, key){
+  CLOUD_CFG.url = String(url || '').trim().replace(/\/+$/, '');
+  CLOUD_CFG.anonKey = String(key || '').trim();
+  try{
+    localStorage.setItem(CLOUD_CFG_KEY, JSON.stringify({ url: CLOUD_CFG.url, anonKey: CLOUD_CFG.anonKey }));
+  }catch(e){}
+}
+function cloudCfgForget(){
+  CLOUD_CFG.url = (window.CLOUD && window.CLOUD.url) || '';
+  CLOUD_CFG.anonKey = (window.CLOUD && window.CLOUD.anonKey) || '';
+  try{ localStorage.removeItem(CLOUD_CFG_KEY); }catch(e){}
+}
+/* اختبار الاتصال الفعلي بالمشروع (قراءة صف واحد) */
+async function cloudTest(){
+  if (!cloudConfigured()) throw new Error('الرابط أو المفتاح غير مدخلين');
+  let res;
+  try{
+    res = await fetch(CLOUD_CFG.url + '/rest/v1/' + CLOUD_TABLE + '?id=eq.' + CLOUD_ROW + '&select=id&limit=1',
+      { headers: { 'apikey': CLOUD_CFG.anonKey, 'Content-Type': 'application/json' } });
+  }catch(e){
+    throw new Error('تعذّر الوصول للرابط — تأكد من Project URL ومن اتصال الإنترنت');
+  }
+  if (res.status === 401 || res.status === 403)
+    throw new Error('المفتاح غير صحيح أو الجدول غير موجود — راجع خطوة SQL');
+  if (res.status === 404)
+    throw new Error('الرابط غير صحيح (404) — تأكد من Project URL');
+  if (!res.ok) throw new Error('خطأ ' + res.status + ' — راجع خطوة SQL (جدول gym_state)');
+  return true;
+}
 const CLOUD_TABLE = 'gym_state';
 const CLOUD_ROW = 'main';
 
@@ -268,9 +307,19 @@ function cloudPanelHtml(){
   let inner = '';
   if (!cloudConfigured()){
     inner = `
-      <div class="notice warn">لم يتم إعداد المزامنة بعد. أنشئ مشروع Supabase ثم ضع
-        الرابط والمفتاح في ملف <b>config.js</b>، وشغّل جدول المزامنة بالـ SQL الموجود في
-        <b>README.txt</b>.</div>`;
+      <div class="notice warn">محتاجين Project URL + anon key من مشروع Supabase —
+        خطواتهم في <b>README.txt</b> (تاسعاً). تقدر تدخلهم هنا مباشرة على أي جهاز.</div>
+      <form id="cloudCfgForm" class="form-grid">
+        <label class="field full"><span>Project URL</span>
+          <input name="url" dir="ltr" placeholder="https://xxxx.supabase.co" value="${esc(CLOUD_CFG.url)}" required></label>
+        <label class="field full"><span>anon public key</span>
+          <input name="key" dir="ltr" placeholder="eyJhbGciOi..." value="${esc(CLOUD_CFG.anonKey)}" required></label>
+        <div class="full" style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-accent" id="btnCloudCfgSave">💾 حفظ واختبار الاتصال</button>
+        </div>
+        <div class="full small mut">قبل الحفظ لازم يكون الجدول <b>gym_state</b> معمول في SQL Editor
+          (الأكواد في README.txt — خطوة 2) ويكون فيه مستخدم مزامنة (خطوة 3).</div>
+      </form>`;
   } else if (!SYNC.enabled){
     inner = `
       <form id="cloudForm" class="form-grid">
@@ -308,6 +357,20 @@ function cloudPanelHtml(){
 }
 
 function wireCloudPanel(){
+  const cf = $('#btnCloudCfgSave');
+  if (cf) cf.addEventListener('click', async () => {
+    const f = $('#cloudCfgForm');
+    cf.disabled = true; cf.textContent = 'جارٍ الاختبار...';
+    try{
+      cloudCfgSave(f.url.value, f.key.value);
+      await cloudTest();
+      toast('✅ الاتصال نجح — دلوقتي سجّل الدخول للمزامنة', 'ok');
+      render();
+    }catch(e){
+      toast(e.message, 'err');
+      cf.disabled = false; cf.textContent = '💾 حفظ واختبار الاتصال';
+    }
+  });
   const lf = $('#btnCloudLogin');
   if (lf) lf.addEventListener('click', async () => {
     const f = $('#cloudForm');
