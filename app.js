@@ -1354,12 +1354,45 @@ function getMonthsFrom(dur){
 /* =========================================================
    الحضور
 ========================================================= */
+/* فهرس الأعضاء بالتليفون والاسم — لعرض حصص العضو في سجل الحضور */
+function memberQuotaIndex(){
+  const phones = new Map(), names = new Map();
+  buildMembers().forEach(m => {
+    const p = canonPhone(m.phone);
+    if (p && !phones.has(p)) phones.set(p, m.key);
+    const n = normText(m.name);
+    if (n && !names.has(n)) names.set(n, m.key);
+  });
+  return { phones, names };
+}
+function attMemberKey(a, idx){
+  const p = canonPhone(a.phone);
+  if (p && idx.phones.has(p)) return idx.phones.get(p);
+  const n = normText(a.name);
+  return (n && idx.names.get(n)) || null;
+}
+/* رقائق الحصص المتبقية (سونا / بخار / InBody / مجاني) */
+function quotaChips(qq, key){
+  if (!qq || !quotaHasAny(qq)) return '<span class="mut small">—</span>';
+  const chips = QUOTA_KINDS.map(k => {
+    const r = qq[k.key], left = quotaLeft(r), on = r.total > 0 || r.used > 0;
+    return '<span class="chip"' + (on ? '' : ' style="opacity:.45"') +
+      ' title="' + esc(k.label) + ' — متبقي ' + left + ' (مستخدم ' + (r.used||0) + ' من ' + (r.total||0) + ')">' +
+      k.ico + ' ' + left + '</span>';
+  }).join(' ');
+  return '<span class="qcell" data-qmem="' + esc(key) + '" title="اضغط لعرض العضو وتعديل الحصص" style="cursor:pointer">' + chips + '</span>';
+}
+
 PAGES.attendance = function(){
   const date = UI.attDate || todayISO();
   const list = DB.attendance.filter(a => a.date === date)
     .slice().sort((a,b) => (b.time||'').localeCompare(a.time||''));
   const q = UI.attQuery.trim();
   const filtered = q ? list.filter(a => matchQuery(q, [a.name, a.phone, a.memberNo, a.note])) : list;
+  /* الحصص تظهر لمن يملك صلاحية تعديل الحصص (مدير النظام / مدير عام / أمين الصندوق / استقبال) */
+  const showQ = can('members','edit');
+  const idx = showQ ? memberQuotaIndex() : null;
+  const cols = showQ ? 7 : 6;
 
   return `
   <div class="kpis">
@@ -1383,16 +1416,20 @@ PAGES.attendance = function(){
     </div>
     <div class="tbl-wrap">
       <table class="tbl">
-        <thead><tr><th>#</th><th>الوقت</th><th>العضو</th><th>التليفون</th><th>ملاحظات</th><th></th></tr></thead>
+        <thead><tr><th>#</th><th>الوقت</th><th>العضو</th><th>التليفون</th>${showQ ? '<th>🧖 الحصص المتبقية</th>' : ''}<th>ملاحظات</th><th></th></tr></thead>
         <tbody>
-        ${filtered.length ? filtered.map((a,i) => `<tr>
+        ${filtered.length ? filtered.map((a,i) => {
+          const mk = idx ? attMemberKey(a, idx) : null;
+          const qq = mk ? quotaOf(mk) : null;
+          return `<tr>
           <td class="num mut">${i+1}</td>
           <td class="num mono">${esc(a.time)}</td>
           <td><b>${esc(a.name)}</b></td>
           <td class="mono">${esc(a.phone||'—')}</td>
+          ${showQ ? '<td class="small nowrap">' + (mk ? quotaChips(qq, mk) : '<span class="mut">—</span>') + '</td>' : ''}
           <td class="small mut">${esc(a.note||'—')}</td>
           <td>${can('attendance','delete') ? '<button class="btn btn-sm btn-danger" data-del-att="' + a.id + '">🗑</button>' : ''}</td>
-        </tr>`).join('') : noRow(6)}
+        </tr>`; }).join('') : noRow(cols)}
         </tbody>
       </table>
     </div>
@@ -1403,6 +1440,11 @@ AFTER.attendance = function(){
   const d = $('#attDate'); if (d) d.addEventListener('change', e => { UI.attDate = e.target.value; render(); });
   const s = $('#attSearch'); if (s) s.addEventListener('input', e => { UI.attQuery = e.target.value; const p=e.target.selectionStart; render(); const n=$('#attSearch'); if(n){n.focus();n.setSelectionRange(p,p);} });
   const a = $('#btnAttAdd'); if (a) a.addEventListener('click', openAttForm);
+  /* الضغط على رقائق الحصص يفتح كارت العضو (لتعديل الحصص) */
+  $$('#view .qcell').forEach(sp => sp.addEventListener('click', () => {
+    const k = sp.dataset.qmem;
+    if (k && can('members','view')) viewMember(k);
+  }));
   $$('[data-del-att]').forEach(b => b.addEventListener('click', () => {
     if (!confirm('حذف سجل الحضور؟')) return;
     DB.attendance = DB.attendance.filter(x => String(x.id) !== b.dataset.delAtt);
