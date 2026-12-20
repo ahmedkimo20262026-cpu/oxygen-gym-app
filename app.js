@@ -132,6 +132,45 @@ function normPhone(s){ return String(s||'').replace(/[^\d]/g,''); }
 /* مقارنة التليفون بغض النظر عن الصفر الأول (الشيت يخزن بدون صفر) */
 function canonPhone(s){ return normPhone(s).replace(/^0+/, ''); }
 
+/* توحيد «القسم / النوع» — يجمع الأخطاء الإملائية (FITTNESS ↔ FITNESS) */
+function normType(s){
+  const v = String(s == null ? '' : s).trim().toUpperCase();
+  if (!v) return '';
+  if (v === 'FITTNESS' || v === 'FITNES') return 'FITNESS';
+  if (v === 'BODY BUILDING') return 'BODYBUILDING';
+  if (v === 'CONDTIONING') return 'CONDITIONING';
+  return v;
+}
+const TYPE_BASE = ['BODYBUILDING','FITNESS','CONDITIONING'];
+/* كل الأقسام — الأقسام الأساسية دائمًا + أي قسم آخر موجود في البيانات */
+function allTypes(){
+  const seen = new Set();
+  (DB && DB.transactions || []).forEach(t => { const v = normType(t.type); if (v) seen.add(v); });
+  const rest = Array.from(seen).filter(v => TYPE_BASE.indexOf(v) < 0).sort();
+  return TYPE_BASE.concat(rest);
+}
+/* الإيراد لكل قسم — يغطي كل الاشتراكات حتى يساوي إجمالي المبيعات بالظبط */
+function deptBreakdown(txs){
+  const map = new Map();
+  const noType = { name:'غير محدد', count:0, value:0, members:new Set() };
+  txs.forEach(t => {
+    const k = normType(t.type);
+    if (!k){ noType.count++; noType.value += Number(t.amount)||0; noType.members.add(t.name + t.phone); return; }
+    if (!map.has(k)) map.set(k, { name:k, count:0, value:0, members:new Set() });
+    const d = map.get(k);
+    d.count++; d.value += Number(t.amount)||0; d.members.add(t.name + t.phone);
+  });
+  const out = Array.from(map.keys()).sort((a,b) => {
+    const ia = TYPE_BASE.indexOf(a), ib = TYPE_BASE.indexOf(b);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    return String(a).localeCompare(String(b));
+  }).map(k => map.get(k));
+  if (noType.count) out.push(noType);
+  return out;
+}
+
 /* ---------------------------------------------------------
    بحث موحّد «متطابق» — يُوحَّد النص العربي والإنجليزي والأرقام
    حتى يعطي نفس النتيجة مهما اختلفت الهمزات/التاء المربوطة/الألف
@@ -347,7 +386,7 @@ function buildMembers(){
     }
     const e = txEnd(t);
     if (e && (!m.endDate || e > m.endDate)) m.endDate = e;
-    if (t.type) m.types.add(t.type);
+    if (t.type) m.types.add(normType(t.type));
     if (t.duration) m.packages.push(t.duration);
     if (t.discount) m.discount.add(t.discount);
     [t.doneCoach, t.withCoach, t.rotation].forEach(c => { if (c) m.coaches.add(c); });
@@ -755,7 +794,8 @@ PAGES.members = function(){
   const q = UI.memberQuery.trim();
   let list = all.filter(m => {
     if (UI.memberStatus !== 'all' && m.status !== UI.memberStatus) return false;
-    if (UI.memberType !== 'all' && m.types.indexOf(UI.memberType) < 0) return false;
+    if (UI.memberType === '__none__'){ if (m.types.length) return false; }
+    else if (UI.memberType !== 'all' && m.types.indexOf(UI.memberType) < 0) return false;
     if (q && !matchQuery(q, memberSearchFields(m))) return false;
     return true;
   });
@@ -783,9 +823,12 @@ PAGES.members = function(){
         </select>
         <select class="select" id="mType">
           <option value="all">كل الأقسام</option>
-          <option value="BODYBUILDING"${UI.memberType==='BODYBUILDING'?' selected':''}>BODYBUILDING</option>
-          <option value="FITNESS"${UI.memberType==='FITNESS'?' selected':''}>FITNESS</option>
-          <option value="CONDITIONING"${UI.memberType==='CONDITIONING'?' selected':''}>CONDITIONING</option>
+          ${(() => { const ts = allTypes().slice();
+            if (UI.memberType !== 'all' && UI.memberType !== '__none__' && ts.indexOf(UI.memberType) < 0) ts.push(UI.memberType);
+            let h = ts.map(x => '<option value="' + esc(x) + '"' + (UI.memberType===x?' selected':'') + '>' + esc(x) + '</option>').join('');
+            if (UI.memberType === '__none__' || all.some(m => !m.types.length))
+              h += '<option value="__none__"' + (UI.memberType==='__none__'?' selected':'') + '>غير محدد</option>';
+            return h; })()}
         </select>
         <span class="sp"></span>
         <button class="btn" id="btnScanMember">📷 مسح باركود</button>
@@ -1220,8 +1263,9 @@ function openTxForm(id){
     <label class="field"><span>رقم العضوية (ID)</span><input name="memberId" value="${v('memberId')}"></label>
     <label class="field"><span>القسم</span>
       <select name="type">
-        ${['BODYBUILDING','FITNESS','CONDITIONING'].map(x => '<option' + (t && t.type === x ? ' selected' : '') + '>' + x + '</option>').join('')}
-        ${t && ['BODYBUILDING','FITNESS','CONDITIONING'].indexOf(t.type) < 0 ? '<option selected>' + esc(t.type) + '</option>' : ''}
+        ${(() => { const cur = t ? normType(t.type) : ''; const ts = allTypes().slice();
+                   if (cur && ts.indexOf(cur) < 0) ts.push(cur);
+                   return ts.map(x => '<option' + (cur === x ? ' selected' : '') + '>' + esc(x) + '</option>').join(''); })()}
       </select></label>
 
     <div class="sec-title">الاشتراك</div>
@@ -1270,7 +1314,7 @@ function openTxForm(id){
     if (!f.date.value){ toast('تاريخ الاشتراك مطلوب', 'err'); return; }
     const rec = {
       name: normName(f.name.value), phone: normPhone(f.phone.value),
-      memberId: f.memberId.value.trim(), type: f.type.value,
+      memberId: f.memberId.value.trim(), type: normType(f.type.value),
       duration: f.duration.value.trim(), date: f.date.value,
       endDate: f.endDate.value || null, discount: f.discount.value.trim(),
       amount: Number(f.amount.value)||0, month: Number(String(f.month.value).split('-')[1])||0,
@@ -1962,11 +2006,8 @@ function openExForm(id){
 ========================================================= */
 PAGES.coaches = function(){
   const txs = DB.transactions;
-  const depts = ['BODYBUILDING','FITNESS','CONDITIONING'].map(d => {
-    const list = txs.filter(t => t.type === d);
-    return { name:d, count:list.length, value:salesTotal(list),
-             members:new Set(list.map(t => t.name + t.phone)).size };
-  });
+  const depts = deptBreakdown(txs).map(d => ({ name:d.name, count:d.count, value:Math.round(d.value), members:d.members.size }));
+  const deptsTotal = depts.reduce((s,d) => s + d.value, 0);
 
   const staffMap = new Map();
   const push = (name, role, t) => {
@@ -2004,6 +2045,13 @@ PAGES.coaches = function(){
             <div class="meter"><i style="width:${Math.max(3, d.value/Math.max.apply(null,depts.map(x=>x.value).concat([1]))*100)}%;background:linear-gradient(90deg,var(--acc),#ff5a00)"></i></div>
             <div class="small mut" style="margin-top:5px">الإيراد: <b style="color:#7ef0a8">${fmt(d.value)}</b> ${DB.settings.currency}</div>
           </div>`).join('')}
+        <div style="border-top:1px dashed var(--line);padding-top:10px;display:flex;justify-content:space-between">
+          <b>الإجمالي</b>
+          <b class="mono" style="color:#7ef0a8">${fmt(deptsTotal)} ${esc(DB.settings.currency)}</b>
+        </div>
+        <div class="small mut" style="margin-top:6px">
+          ${deptsTotal === salesTotal(txs) ? '✅ مطابق لإجمالي المبيعات' : '⚠️ فرق ' + fmt(salesTotal(txs) - deptsTotal) + ' عن إجمالي المبيعات'}
+        </div>
       </div>
     </div>
     <div class="panel">
