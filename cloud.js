@@ -153,6 +153,17 @@ async function cloudEnsure(){
 }
 
 /* ---------- قراءة / كتابة ---------- */
+/* هل القاعدة محلية فاضية تمامًا (جهاز جديد)؟ */
+function dbLooksEmpty(){
+  return !DB || (!DB.transactions || !DB.transactions.length) &&
+                (!DB.expenses || !DB.expenses.length);
+}
+/* هل صف السحابة فيه بيانات فعلًا؟ */
+function rowHasData(row){
+  if (!row || !row.data) return false;
+  const d = row.data;
+  return !!((d.transactions && d.transactions.length) || (d.expenses && d.expenses.length));
+}
 async function cloudRead(){
   if (!(await cloudEnsure())) return null;
   const res = await cloudReq('/rest/v1/' + CLOUD_TABLE + '?id=eq.' + CLOUD_ROW + '&select=data,updated_at,device_id');
@@ -215,6 +226,12 @@ async function cloudPush(){
   if (!cloudOnline() || syncBusy) return false;
   syncBusy = true;
   try{
+    /* حماية: جهاز فاضي ما يرفعش فوق بيانات موجودة في السحابة */
+    if (dbLooksEmpty()){
+      const row = await cloudRead();
+      if (rowHasData(row)){ cloudApply(row); return true; }
+      return false;
+    }
     await cloudWrite();
     updateCloudUI();
     return true;
@@ -236,10 +253,34 @@ async function cloudSync(silent){
     if (syncDirty) await cloudWrite();
     const row = await cloudRead();
     if (!row){
+      /* السحابة فاضية: ارفع بياناتك — ما ترفعش قاعدة فاضية على جهاز جديد */
+      if (dbLooksEmpty()){
+        SYNC.status = 'ok';
+        SYNC.message = 'جهاز جديد — رفعت بياناتك أول مرة عند أول تعديل';
+        updateCloudUI();
+        return true;
+      }
       await cloudWrite();
       if (!silent) toast('تم رفع البيانات إلى السحابة');
       updateCloudUI();
       return true;
+    }
+    /* السحابة فاضية ومحلي فيه بيانات → ارفع المحلي (الحماية من فقدان البيانات) */
+    if (!rowHasData(row) && !dbLooksEmpty()){
+      await cloudWrite();
+      if (!silent) toast('تم رفع البيانات إلى السحابة', 'ok');
+      updateCloudUI();
+      return true;
+    }
+    /* محلي فاضي وفي السحابة بيانات → اسحب السحابة دائمًا (جهاز جديد) */
+    if (dbLooksEmpty() && rowHasData(row)){
+      const ok = cloudApply(row);
+      if (ok && !silent) toast('تم جلب البيانات من السحابة', 'ok');
+      SYNC.status = 'ok';
+      SYNC.message = 'آخر مزامنة: ' + new Date().toLocaleTimeString('en-GB');
+      syncPersist();
+      updateCloudUI();
+      return ok;
     }
     if (row.updated_at === SYNC.lastSeen){
       SYNC.status = 'ok';
