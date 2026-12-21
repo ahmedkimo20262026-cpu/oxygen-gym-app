@@ -257,7 +257,7 @@ function bumpDataRev(){
 function pageLimit(key){ if (!UI[key]) UI[key] = ROW_PAGE; return UI[key]; }
 
 /* إصدار البيانات المضمّنة — يُستبدل transactions/expenses تلقائيًا عند تغيّره مع الحفاظ على باقي البيانات */
-const SEED_VERSION = 2;
+const SEED_VERSION = 3;
 
 function defaultDB(){
   const roles = JSON.parse(JSON.stringify(DEFAULT_ROLES));
@@ -311,6 +311,7 @@ function loadDB(){
           db.expenses     = (SEED.expenses     || []).map(o => Object.assign({}, o));
           if (db.seq){ db.seq.tx = 0; db.seq.ex = 0; }
           db.seedVersion = SEED_VERSION;
+          window._seedReloaded = true;
           try{ localStorage.setItem(STORE_KEY, JSON.stringify(db)); }catch(e){}
         }
         bumpDataRev();

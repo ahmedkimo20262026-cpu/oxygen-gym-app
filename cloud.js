@@ -347,6 +347,10 @@ function cloudStartPolling(){
 
 async function cloudInit(){
   syncLoad();
+  if (window._seedReloaded){
+    window._seedReloaded = false;
+    if (cloudOnline()) syncDirty = true;
+  }
   if (!cloudConfigured()){
     SYNC.status = 'off';
     SYNC.message = 'المزامنة غير مهيأة';
