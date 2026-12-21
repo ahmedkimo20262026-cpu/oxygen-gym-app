@@ -1,5 +1,5 @@
 /* خدمة التخزين العرضي (Service Worker) لتشغيل التطبيق بدون إنترنت */
-const CACHE = 'gym-cache-v5';
+const CACHE = 'gym-cache-v7';
 const SHELL = [
   './',
   './index.html',
@@ -34,6 +34,8 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  /* ملفات البوابة الحيّة (تُطلب باستمرار بـ ts) لا تُخزَّن في الكاش — لا داعي لتضخيم التخزين */
+  if (url.search || /\/(gate-|cams\/|save-config)/.test(url.pathname)) return;
 
   /* الشبكة أولاً (لتحديث الملفات فور تعديلها) ثم الكاش عند انقطاع الإنترنت */
   e.respondWith(

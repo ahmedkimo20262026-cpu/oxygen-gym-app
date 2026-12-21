@@ -324,3 +324,8 @@ a.btn{text-decoration:none;display:inline-flex;align-items:center;gap:6px}
 .tbl .q-in:disabled{opacity:.55;cursor:not-allowed}
 .tbl .q-left{font-size:16px;color:#7ef0a8}
 .tbl .q-left[data-zero="1"]{color:#ff9d9d}
+
+/* زر عرض المزيد في الجداول الطويلة (أداء) */
+.more-wrap{display:flex;justify-content:center;padding:12px 0 4px}
+.more-wrap .btn{min-width:220px}
+

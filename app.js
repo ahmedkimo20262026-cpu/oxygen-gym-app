@@ -89,10 +89,12 @@ function periodShort(p){
 }
 function periodBadge(x){ const p = periodOf(x); return p ? periodLabel(p) : '—'; }
 function dataPeriods(){
+  if (_periodsCache) return _periodsCache;
   const set = new Set();
   DB.transactions.forEach(t => { const p = periodOf(t); if (p) set.add(p); });
   DB.expenses.forEach(e => { const p = periodOf(e); if (p) set.add(p); });
-  return Array.from(set).sort();
+  _periodsCache = Array.from(set).sort();
+  return _periodsCache;
 }
 const PAY_METHODS = [
   { key:'cash',     label:'كاش',          color:'#22c55e' },
@@ -144,10 +146,12 @@ function normType(s){
 const TYPE_BASE = ['BODYBUILDING','FITNESS','CONDITIONING'];
 /* كل الأقسام — الأقسام الأساسية دائمًا + أي قسم آخر موجود في البيانات */
 function allTypes(){
+  if (_typesCache) return _typesCache;
   const seen = new Set();
   (DB && DB.transactions || []).forEach(t => { const v = normType(t.type); if (v) seen.add(v); });
   const rest = Array.from(seen).filter(v => TYPE_BASE.indexOf(v) < 0).sort();
-  return TYPE_BASE.concat(rest);
+  _typesCache = TYPE_BASE.concat(rest);
+  return _typesCache;
 }
 /* الإيراد لكل قسم — يغطي كل الاشتراكات حتى يساوي إجمالي المبيعات بالظبط */
 function deptBreakdown(txs){
@@ -236,6 +240,22 @@ const UI = { memberQuery:'', memberStatus:'all', memberType:'all',
              txMonth:'all', txQuery:'', exMonth:'all', payMonth:'all',
              reportMonth:'all', attQuery:'' };
 
+/* ---------------------------------------------------------
+   كاشات الأداء — تُبطَل تلقائيًا مع أي تعديل في البيانات
+--------------------------------------------------------- */
+const ROW_PAGE = 120;           /* عدد الصفوف المعروضة أول مرة (ثم +120 مع «عرض المزيد») */
+let _dataRev = 0;
+let _memCache = null;           /* { rev, list, byKey, byPhone, byNo, byName } */
+let _periodsCache = null;
+let _typesCache = null;
+let _txByMonth = null;
+let _exByMonth = null;
+function bumpDataRev(){
+  _dataRev++; _memCache = null; _periodsCache = null; _typesCache = null;
+  _txByMonth = null; _exByMonth = null;
+}
+function pageLimit(key){ if (!UI[key]) UI[key] = ROW_PAGE; return UI[key]; }
+
 /* إصدار البيانات المضمّنة — يُستبدل transactions/expenses تلقائيًا عند تغيّره مع الحفاظ على باقي البيانات */
 const SEED_VERSION = 2;
 
@@ -293,17 +313,20 @@ function loadDB(){
           db.seedVersion = SEED_VERSION;
           try{ localStorage.setItem(STORE_KEY, JSON.stringify(db)); }catch(e){}
         }
+        bumpDataRev();
         return db;
       }
     }
   }catch(e){ console.warn('loadDB', e); }
   const db = defaultDB();
   try{ localStorage.setItem(STORE_KEY, JSON.stringify(db)); }catch(e){}
+  bumpDataRev();
   return db;
 }
 function saveDB(){
   try{ localStorage.setItem(STORE_KEY, JSON.stringify(db0())); }
   catch(e){ toast('تعذّر حفظ البيانات', 'err'); }
+  bumpDataRev();
   if (typeof cloudMarkDirty === 'function') cloudMarkDirty();
 }
 function db0(){ return DB; }
@@ -363,6 +386,7 @@ function memberKey(t){
 }
 
 function buildMembers(){
+  if (_memCache && _memCache.rev === _dataRev) return _memCache.list;
   const map = new Map();
   for (const t of DB.transactions){
     if (!t || !t.name) continue;
@@ -406,13 +430,24 @@ function buildMembers(){
     m.paid = Math.round(m.paid);
   });
   out.sort((a,b) => (b.lastDate||'').localeCompare(a.lastDate||''));
+  /* فهارس بحث سريعة: المفتاح / التليفون / رقم العضوية / الاسم (الأحدث أولًا عند التكرار) */
+  const byKey = new Map(), byPhone = new Map(), byNo = new Map(), byName = new Map();
+  out.forEach(m => {
+    byKey.set(m.key, m);
+    const ph = m.phone ? canonPhone(m.phone) : '';
+    if (ph && !byPhone.has(ph)) byPhone.set(ph, m);
+    const no = m.memberNo ? String(m.memberNo).trim().toUpperCase() : '';
+    if (no && !byNo.has(no)) byNo.set(no, m);
+    const nm = normName(m.name).toLowerCase();
+    if (nm && !byName.has(nm)) byName.set(nm, m);
+  });
+  _memCache = { rev:_dataRev, list:out, byKey:byKey, byPhone:byPhone, byNo:byNo, byName:byName };
   return out;
 }
 
 function membersIndex(){
-  const idx = new Map();
-  buildMembers().forEach(m => idx.set(m.key, m));
-  return idx;
+  buildMembers();
+  return _memCache.byKey;
 }
 
 /* ---------------------------------------------------------
@@ -664,8 +699,18 @@ const AFTER = {};
 
 function sum(arr, f){ return arr.reduce((a, b) => a + (Number(f(b)) || 0), 0); }
 function txPaid(t){ return (Number(t.cash)||0) + (Number(t.visa)||0) + (Number(t.instapay)||0) + (Number(t.vodafone)||0); }
-function monthTx(m){ const p = (!m || m === 'all') ? null : String(m); return DB.transactions.filter(t => !p || periodOf(t) === p); }
-function monthEx(m){ const p = (!m || m === 'all') ? null : String(m); return DB.expenses.filter(e => !p || periodOf(e) === p); }
+function monthTx(m){
+  const key = (!m || m === 'all') ? '*' : String(m);
+  if (!_txByMonth) _txByMonth = Object.create(null);
+  if (!_txByMonth[key]) _txByMonth[key] = DB.transactions.filter(t => key === '*' || periodOf(t) === key);
+  return _txByMonth[key];
+}
+function monthEx(m){
+  const key = (!m || m === 'all') ? '*' : String(m);
+  if (!_exByMonth) _exByMonth = Object.create(null);
+  if (!_exByMonth[key]) _exByMonth[key] = DB.expenses.filter(e => key === '*' || periodOf(e) === key);
+  return _exByMonth[key];
+}
 function exTotal(e){ return (Number(e.cash)||0)+(Number(e.visa)||0)+(Number(e.instapay)||0)+(Number(e.vodafone)||0)+(Number(e.advance)||0)+(Number(e.salaries)||0)+(Number(e.paidFromRemaining)||0); }
 function salesTotal(list){ return sum(list, t => Number(t.amount)||0); }
 function expensesTotal(list){ return sum(list, exTotal); }
@@ -799,6 +844,8 @@ PAGES.members = function(){
     if (q && !matchQuery(q, memberSearchFields(m))) return false;
     return true;
   });
+  const limit = pageLimit('memberLimit');
+  const shown = list.length > limit ? list.slice(0, limit) : list;
 
   const canAdd = can('members','add');
   const canEd  = can('members','edit');
@@ -814,7 +861,7 @@ PAGES.members = function(){
 
   <div class="panel">
     <div class="panel-head">
-      <h3>👥 قائمة الأعضاء <span class="mut small">(${fmt(list.length)} من ${fmt(all.length)})</span></h3>
+      <h3>👥 قائمة الأعضاء <span class="mut small">(عرض ${fmt(shown.length)} من ${fmt(list.length)} — إجمالي ${fmt(all.length)})</span></h3>
       <div class="toolbar">
         <input class="input search" id="mSearch" placeholder="🔎 اسم / تليفون / رقم عضوية..." value="${esc(UI.memberQuery)}">
         <select class="select" id="mStatus">
@@ -845,7 +892,7 @@ PAGES.members = function(){
           <th>آخر اشتراك</th><th>الانتهاء</th><th>الحالة</th><th></th>
         </tr></thead>
         <tbody>
-        ${list.length ? list.map((m, i) => `<tr>
+        ${shown.length ? shown.map((m, i) => `<tr>
           <td class="num mut">${i+1}</td>
           <td><b>${esc(m.name)}</b>${m.memberNo ? '<div class="small mut">ID ' + esc(m.memberNo) + '</div>' : ''}</td>
           <td class="nowrap mono">${esc(m.phone || '—')}</td>
@@ -869,14 +916,24 @@ PAGES.members = function(){
         </tbody>
       </table>
     </div>
+    ${list.length > shown.length ? `<div class="more-wrap"><button class="btn" id="btnMoreMembers">▼ عرض المزيد (${fmt(list.length - shown.length)} متبقي)</button></div>` : ''}
   </div>`;
 };
 
 AFTER.members = function(){
   const s = $('#mSearch');
-  if (s) s.addEventListener('input', e => { UI.memberQuery = e.target.value; const p = e.target.selectionStart; render(); const n = $('#mSearch'); if (n){ n.focus(); n.setSelectionRange(p,p); } });
-  const st = $('#mStatus'); if (st) st.addEventListener('change', e => { UI.memberStatus = e.target.value; render(); });
-  const ty = $('#mType');   if (ty) ty.addEventListener('change', e => { UI.memberType = e.target.value; render(); });
+  if (s){
+    let tm = null;
+    s.addEventListener('input', e => {
+      UI.memberQuery = e.target.value; UI.memberLimit = ROW_PAGE;
+      const p = e.target.selectionStart;
+      if (tm) clearTimeout(tm);
+      tm = setTimeout(() => { tm = null; render(); const n = $('#mSearch'); if (n){ n.focus(); n.setSelectionRange(p,p); } }, 150);
+    });
+  }
+  const st = $('#mStatus'); if (st) st.addEventListener('change', e => { UI.memberStatus = e.target.value; UI.memberLimit = ROW_PAGE; render(); });
+  const ty = $('#mType');   if (ty) ty.addEventListener('change', e => { UI.memberType = e.target.value; UI.memberLimit = ROW_PAGE; render(); });
+  const more = $('#btnMoreMembers'); if (more) more.addEventListener('click', () => { UI.memberLimit = pageLimit('memberLimit') + ROW_PAGE; render(); });
 
   const add = $('#btnAddMember'); if (add) add.addEventListener('click', () => openTxForm(null));
   const imp = $('#btnImportCsv'); if (imp) imp.addEventListener('click', importCsv);
@@ -1165,6 +1222,8 @@ PAGES.subscriptions = function(){
                                                 t.discount, t.note, t.accountSales, t.doneCoach,
                                                 t.withCoach, t.date]));
   list = list.slice().sort((a,b) => (b.date||'').localeCompare(a.date||''));
+  const limit = pageLimit('txLimit');
+  const shown = list.length > limit ? list.slice(0, limit) : list;
 
   const canAdd = can('subscriptions','add');
   const canEd  = can('subscriptions','edit');
@@ -1198,7 +1257,7 @@ PAGES.subscriptions = function(){
           <th>الانتهاء</th><th>الشهر</th><th></th>
         </tr></thead>
         <tbody>
-        ${list.length ? list.map(t => {
+        ${shown.length ? shown.map(t => {
           const e = txEnd(t); const st = statusOf(e, t.date);
           return `<tr>
             <td class="nowrap">${fmtDate(t.date)}</td>
@@ -1233,13 +1292,23 @@ PAGES.subscriptions = function(){
         </tr></tfoot>
       </table>
     </div>
+    ${list.length > shown.length ? `<div class="more-wrap"><button class="btn" id="btnMoreTx">▼ عرض المزيد (${fmt(list.length - shown.length)} متبقي من ${fmt(list.length)})</button></div>` : ''}
   </div>`;
 };
 
 AFTER.subscriptions = function(){
   const s = $('#txSearch');
-  if (s) s.addEventListener('input', e => { UI.txQuery = e.target.value; const p = e.target.selectionStart; render(); const n = $('#txSearch'); if (n){ n.focus(); n.setSelectionRange(p,p); } });
-  const mm = $('#txMonth'); if (mm) mm.addEventListener('change', e => { UI.txMonth = e.target.value; render(); });
+  if (s){
+    let tm = null;
+    s.addEventListener('input', e => {
+      UI.txQuery = e.target.value; UI.txLimit = ROW_PAGE;
+      const p = e.target.selectionStart;
+      if (tm) clearTimeout(tm);
+      tm = setTimeout(() => { tm = null; render(); const n = $('#txSearch'); if (n){ n.focus(); n.setSelectionRange(p,p); } }, 150);
+    });
+  }
+  const mm = $('#txMonth'); if (mm) mm.addEventListener('change', e => { UI.txMonth = e.target.value; UI.txLimit = ROW_PAGE; render(); });
+  const more = $('#btnMoreTx'); if (more) more.addEventListener('click', () => { UI.txLimit = pageLimit('txLimit') + ROW_PAGE; render(); });
   const a = $('#btnAddTx'); if (a) a.addEventListener('click', () => openTxForm(null));
   const x = $('#btnExportTx'); if (x) x.addEventListener('click', exportTxCsv);
   $$('[data-edit-tx]').forEach(b => b.addEventListener('click', () => openTxForm(Number(b.dataset.editTx))));
@@ -1489,7 +1558,7 @@ function openAttForm(){
    البوابة والكاميرات (Hikvision) — حضور تلقائي عند الدخول
 ========================================================= */
 const GATE_SEEN_KEY = 'gym_gate_seen_v1';
-const GATE = { events:[], status:null, online:false, timer:null, camTimer:null, _seen:null, cfg:null };
+const GATE = { events:[], eventsRev:null, eventsLoaded:false, status:null, online:false, timer:null, camTimer:null, _seen:null, cfg:null };
 
 function gateSeen(){
   if (!GATE._seen){
@@ -1523,17 +1592,17 @@ function gateEventTime(ev){
   const now = new Date();
   return pad(now.getHours()) + ':' + pad(now.getMinutes());
 }
-/* مطابقة حدث البوابة بأحد الأعضاء: كارت/تليفون/اسم */
+/* مطابقة حدث البوابة بأحد الأعضاء: كارت/تليفون/اسم (باستخدام فهارس الكاش — بدون إعادة بناء) */
 function matchGateMember(ev){
-  const ms = buildMembers();
+  buildMembers();
+  const c = _memCache;
   const card = String(ev.card || '').trim();
   const digits = card.replace(/\D/g, '');
   let m = null;
-  if (digits) m = ms.find(x => x.phone && canonPhone(x.phone) === canonPhone(digits)) || null;
-  if (!m && card) m = ms.find(x => x.memberNo && String(x.memberNo).trim().toUpperCase() === card.toUpperCase()) || null;
+  if (digits) m = c.byPhone.get(canonPhone(digits)) || null;
+  if (!m && card) m = c.byNo.get(card.toUpperCase()) || null;
   const nm = normName(ev.name).toLowerCase();
-  if (!m && nm && nm !== 'unknown' && nm !== 'غير معروف')
-    m = ms.find(x => normName(x.name).toLowerCase() === nm) || null;
+  if (!m && nm && nm !== 'unknown' && nm !== 'غير معروف') m = c.byName.get(nm) || null;
   return m;
 }
 /* تسجيل الحضور التلقائي للأحداث الجديدة (مرة واحدة لكل حدث) */
@@ -1567,18 +1636,35 @@ function processGateEvents(list){
   }
   return added;
 }
-/* الاستطلاع: أحداث + حالة الأجهزة (كل 5 ثوانٍ، و60 ثانية عند غياب الجسر) */
+/* الاستطلاع: نجيب الحالة الصغيرة أولًا (أقل من 1 كيلوبايت)، وملف الأحداث (كبير) فقط لما يتغير */
 async function gatePoll(){
   if (!USER || isMember()) return;
-  const res = await Promise.all([gateFetch('gate-events.json'), gateFetch('gate-status.json')]);
-  const evFile = res[0];
-  GATE.status = res[1];
-  GATE.online = !!evFile;
-  if (evFile && Array.isArray(evFile.events)){
-    GATE.events = evFile.events;
-    processGateEvents(evFile.events);
+  const st = await gateFetch('gate-status.json');
+  GATE.status = st;
+  if (!st){
+    GATE.online = false;
+    if (PAGE === 'gates') renderGatesLive(false);
+    return;
   }
-  if (PAGE === 'gates') renderGatesLive();
+  const rev = (st.eventsRev !== undefined) ? String(st.eventsRev || '') : null;
+  const unchanged = GATE.eventsLoaded && rev !== null && rev === GATE.eventsRev;
+  let eventsChanged = false;
+  if (unchanged){
+    GATE.online = true;
+  } else {
+    const evFile = await gateFetch('gate-events.json');
+    if (evFile && Array.isArray(evFile.events)){
+      GATE.events = evFile.events;
+      GATE.eventsRev = (rev !== null) ? rev : String(evFile.updated || '');
+      GATE.eventsLoaded = true;
+      GATE.online = true;
+      eventsChanged = true;
+      processGateEvents(evFile.events);
+    } else {
+      GATE.online = false;
+    }
+  }
+  if (PAGE === 'gates') renderGatesLive(eventsChanged);
 }
 function gateStartPolling(){
   if (GATE.timer) return;
@@ -1602,9 +1688,11 @@ function gateStartPolling(){
   tick();
 }
 /* تحديث جزئي للشاشة بدون إعادة رسم (حتى لا يضيع نص الإعدادات) */
-function renderGatesLive(){
-  const body = $('#gateEventsBody');
-  if (body) body.innerHTML = gateEventsRows();
+function renderGatesLive(refreshEvents){
+  if (refreshEvents !== false){
+    const body = $('#gateEventsBody');
+    if (body) body.innerHTML = gateEventsRows();
+  }
   const line = $('#gateStatusLine');
   if (line) line.innerHTML = gateStatusLine();
 }
@@ -1789,6 +1877,8 @@ AFTER.gates = function(){
 PAGES.payments = function(){
   const m = UI.payMonth === 'all' ? null : UI.payMonth;
   const txs = monthTx(m).filter(t => txPaid(t) > 0 || Number(t.remaining) > 0);
+  const payLimit = pageLimit('payLimit');
+  const shownTx = txs.length > payLimit ? txs.slice(0, payLimit) : txs;
   const mt = methodTotals(monthTx(m));
   const due = sum(monthTx(m), t => Number(t.remaining)||0);
   const manual = DB.payments.filter(p => !m || periodOf(p) === String(m))
@@ -1821,7 +1911,7 @@ PAGES.payments = function(){
           <th class="num">الإجمالي</th><th class="num">كاش</th><th class="num">فيزا</th>
           <th class="num">انستا</th><th class="num">فودافون</th><th class="num">المدفوع</th><th class="num">المتبقي</th></tr></thead>
         <tbody>
-        ${txs.length ? txs.map(t => `<tr>
+        ${shownTx.length ? shownTx.map(t => `<tr>
           <td class="nowrap">${fmtDate(t.date)}</td>
           <td><b>${esc(t.name)}</b><div class="small mut">${esc(t.phone||'')}</div></td>
           <td>${esc(t.duration||'—')}</td>
@@ -1846,6 +1936,7 @@ PAGES.payments = function(){
         </tr></tfoot>
       </table>
     </div>
+    ${txs.length > shownTx.length ? `<div class="more-wrap"><button class="btn" id="btnMorePay">▼ عرض المزيد (${fmt(txs.length - shownTx.length)} متبقي من ${fmt(txs.length)})</button></div>` : ''}
   </div>
 
   <div class="panel">
@@ -1868,7 +1959,8 @@ PAGES.payments = function(){
 };
 
 AFTER.payments = function(){
-  const m = $('#payMonth'); if (m) m.addEventListener('change', e => { UI.payMonth = e.target.value; render(); });
+  const m = $('#payMonth'); if (m) m.addEventListener('change', e => { UI.payMonth = e.target.value; UI.payLimit = ROW_PAGE; render(); });
+  const more = $('#btnMorePay'); if (more) more.addEventListener('click', () => { UI.payLimit = pageLimit('payLimit') + ROW_PAGE; render(); });
   const a = $('#btnAddPay'); if (a) a.addEventListener('click', openPayForm);
   $$('[data-del-pay]').forEach(b => b.addEventListener('click', () => {
     if (!confirm('حذف الدفعة؟')) return;
@@ -1935,6 +2027,8 @@ PAGES.expenses = function(){
   const list = monthEx(UI.exMonth === 'all' ? null : UI.exMonth);
   const q = (UI.exQuery||'').trim();
   const filtered = q ? list.filter(e => matchQuery(q, [e.desc, e.date, e.month ? ('M' + e.month + '/' + e.year) : ''])) : list;
+  const exLimit = pageLimit('exLimit');
+  const shownEx = filtered.length > exLimit ? filtered.slice(0, exLimit) : filtered;
   const canAdd = can('expenses','add'), canEd = can('expenses','edit'), canDel = can('expenses','delete');
   const t = k => sum(filtered, e => Number(e[k])||0);
 
@@ -1967,7 +2061,7 @@ PAGES.expenses = function(){
           <th class="num">سلف</th><th class="num">رواتب</th><th class="num">من المتبقيات</th>
           <th class="num">الإجمالي</th><th>الشهر</th><th></th></tr></thead>
         <tbody>
-        ${filtered.length ? filtered.map((e,i) => `<tr>
+        ${shownEx.length ? shownEx.map((e,i) => `<tr>
           <td class="num mut">${i+1}</td>
           <td><b>${esc(e.desc)}</b></td>
           <td class="num">${e.cash?fmt(e.cash):'—'}</td>
@@ -1995,13 +2089,23 @@ PAGES.expenses = function(){
         </tr></tfoot>
       </table>
     </div>
+    ${filtered.length > shownEx.length ? `<div class="more-wrap"><button class="btn" id="btnMoreEx">▼ عرض المزيد (${fmt(filtered.length - shownEx.length)} متبقي من ${fmt(filtered.length)})</button></div>` : ''}
   </div>`;
 };
 
 AFTER.expenses = function(){
   const s = $('#exSearch');
-  if (s) s.addEventListener('input', e => { UI.exQuery = e.target.value; const p=e.target.selectionStart; render(); const n=$('#exSearch'); if(n){n.focus();n.setSelectionRange(p,p);} });
-  const m = $('#exMonth'); if (m) m.addEventListener('change', e => { UI.exMonth = e.target.value; render(); });
+  if (s){
+    let tm = null;
+    s.addEventListener('input', e => {
+      UI.exQuery = e.target.value; UI.exLimit = ROW_PAGE;
+      const p = e.target.selectionStart;
+      if (tm) clearTimeout(tm);
+      tm = setTimeout(() => { tm = null; render(); const n = $('#exSearch'); if (n){ n.focus(); n.setSelectionRange(p,p); } }, 150);
+    });
+  }
+  const m = $('#exMonth'); if (m) m.addEventListener('change', e => { UI.exMonth = e.target.value; UI.exLimit = ROW_PAGE; render(); });
+  const more = $('#btnMoreEx'); if (more) more.addEventListener('click', () => { UI.exLimit = pageLimit('exLimit') + ROW_PAGE; render(); });
   const a = $('#btnAddEx'); if (a) a.addEventListener('click', () => openExForm(null));
   $$('[data-edit-ex]').forEach(b => b.addEventListener('click', () => openExForm(Number(b.dataset.editEx))));
   $$('[data-del-ex]').forEach(b => b.addEventListener('click', () => {
@@ -3360,38 +3464,56 @@ function openScanner(onResult){
   };
   $('#btnManualGo').addEventListener('click', () => done($('#manualCode').value));
 
-  if (typeof Html5Qrcode === 'undefined'){
-    msg.textContent = 'مكتبة المسح غير متاحة — استخدم الإدخال اليدوي.';
-    return;
-  }
-  let scanner = null;
-  let stopped = false;
-  let timer = null;
-  const stop = () => {
-    if (stopped) return;
-    stopped = true;
-    if (timer) clearTimeout(timer);
-    try{ if (scanner) scanner.stop().then(() => scanner.clear()).catch(() => {}); }catch(e){}
+  /* مكتبة المسح (366 كيلوبايت) لا تُحمَّل إلا عند فتح الماسح أول مرة — أسرع للتطبيق */
+  const startCam = () => {
+    if (!document.getElementById('reader')) return;   /* اتقفل المودال قبل تحميل المكتبة */
+    let scanner = null;
+    let stopped = false;
+    let timer = null;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      try{ if (scanner) scanner.stop().then(() => scanner.clear()).catch(() => {}); }catch(e){}
+    };
+    modalCleanup = stop;
+    scanner = new Html5Qrcode('reader');
+    const cfg = { fps: 10, qrbox: { width: 240, height: 160 }, aspectRatio: 1.5 };
+    timer = setTimeout(() => {
+      if (stopped) return;
+      if (!document.querySelector('#reader video')){
+        msg.innerHTML = 'لم يتم تشغيل الكاميرا (تأكد من منح الإذن أو من وجود كاميرا). ' +
+          'يمكنك استخدام <b>الإدخال اليدوي</b> بالأعلى — البحث يعمل برقم العضوية أو التليفون.';
+      }
+    }, 7000);
+    scanner.start({ facingMode: 'environment' }, cfg,
+      decoded => { stop(); closeModal(); onResult(decoded); },
+      () => {}
+    ).then(() => { if (!stopped) msg.textContent = 'الكاميرا تعمل — وجّهها للباركود.'; })
+     .catch(err => {
+       if (stopped) return;
+       msg.innerHTML = 'تعذّر تشغيل الكاميرا على هذا الجهاز (' + esc(String(err && err.message || err)) +
+         '). استخدم الإدخال اليدوي بالأعلى.';
+     });
   };
-  modalCleanup = stop;
-  scanner = new Html5Qrcode('reader');
-  const cfg = { fps: 10, qrbox: { width: 240, height: 160 }, aspectRatio: 1.5 };
-  timer = setTimeout(() => {
-    if (stopped) return;
-    if (!document.querySelector('#reader video')){
-      msg.innerHTML = 'لم يتم تشغيل الكاميرا (تأكد من منح الإذن أو من وجود كاميرا). ' +
-        'يمكنك استخدام <b>الإدخال اليدوي</b> بالأعلى — البحث يعمل برقم العضوية أو التليفون.';
-    }
-  }, 7000);
-  scanner.start({ facingMode: 'environment' }, cfg,
-    decoded => { stop(); closeModal(); onResult(decoded); },
-    () => {}
-  ).then(() => { if (!stopped) msg.textContent = 'الكاميرا تعمل — وجّهها للباركود.'; })
-   .catch(err => {
-     if (stopped) return;
-     msg.innerHTML = 'تعذّر تشغيل الكاميرا على هذا الجهاز (' + esc(String(err && err.message || err)) +
-       '). استخدم الإدخال اليدوي بالأعلى.';
-   });
+  if (typeof Html5Qrcode !== 'undefined'){ startCam(); return; }
+  msg.textContent = 'جارٍ تجهيز الكاميرا...';
+  loadScannerLib().then(startCam).catch(() => {
+    msg.textContent = 'تعذّر تحميل مكتبة المسح — استخدم الإدخال اليدوي بالأعلى.';
+  });
+}
+let _scanLibP = null;
+function loadScannerLib(){
+  if (typeof Html5Qrcode !== 'undefined') return Promise.resolve();
+  if (_scanLibP) return _scanLibP;
+  _scanLibP = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'html5-qrcode.min.js';
+    s.onload = () => { if (typeof Html5Qrcode !== 'undefined') resolve(); else { _scanLibP = null; reject(new Error('lib')); } };
+    s.onerror = () => { _scanLibP = null; reject(new Error('load')); };
+    document.head.appendChild(s);
+  });
+  return _scanLibP;
 }
 
 function handleScanResult(code){
