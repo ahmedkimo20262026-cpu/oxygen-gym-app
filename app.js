@@ -181,6 +181,8 @@ function deptBreakdown(txs){
 --------------------------------------------------------- */
 function normText(s){
   return String(s == null ? '' : s)
+    .replace(/[\u0660-\u0669]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x0660 + 48)) /* ٠-٩ → 0-9 */
+    .replace(/[\u06F0-\u06F9]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x06F0 + 48)) /* ۰-۹ → 0-9 */
     .replace(/[\u064B-\u0652\u0670\u0640]/g, '')   /* تشكيل + تطويل */
     .replace(/[\u0623\u0625\u0622\u0671\u0627]/g, '\u0627') /* أ إ آ ٱ ا → ا */
     .replace(/\u0649/g, '\u064A')                  /* ى → ي */
@@ -222,12 +224,34 @@ function matchExact(q, parts){
   }
   return false;
 }
+/* تطابق كود العضوية (يتجاهل فرق حالة الأحرف والأصفار البادئة) */
+function sameCode(a, b){
+  const x = normText(a), y = normText(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  if (/^\d+$/.test(x) && /^\d+$/.test(y)) return x.replace(/^0+/, '') === y.replace(/^0+/, '');
+  return false;
+}
+/* ترتيب نتائج البحث حسب الدقة: الكود المطابق تمامًا أولًا ثم التليفون ثم الاسم... */
+function memberSearchRank(q, m){
+  const nq = normText(q);
+  if (!nq) return 0;
+  if (sameCode(q, m.memberNo)) return 0;
+  const cq = canonPhone(q);
+  const ph = m.phone ? canonPhone(m.phone) : '';
+  if (cq.length >= 3 && ph && ph === cq) return 1;
+  if (normText(m.name) === nq) return 2;
+  const no = normText(m.memberNo);
+  if (no && no.indexOf(nq) === 0) return 3;
+  if (cq.length >= 3 && ph && ph.indexOf(cq) === 0) return 4;
+  return 5;
+}
 function memberSearchFields(m){
   return [m.name, m.phone, m.memberNo, (m.types||[]).join(' '), (m.packages||[]).join(' ')];
 }
 function findMembers(q){
   if (!normText(q)) return [];
-  return buildMembers().filter(m => matchQuery(q, memberSearchFields(m)));
+  return buildMembers().filter(m => matchQuery(q, memberSearchFields(m)) || sameCode(q, m.memberNo));
 }
 
 /* ---------------------------------------------------------
@@ -842,9 +866,13 @@ PAGES.members = function(){
     if (UI.memberStatus !== 'all' && m.status !== UI.memberStatus) return false;
     if (UI.memberType === '__none__'){ if (m.types.length) return false; }
     else if (UI.memberType !== 'all' && m.types.indexOf(UI.memberType) < 0) return false;
-    if (q && !matchQuery(q, memberSearchFields(m))) return false;
+    if (q && !matchQuery(q, memberSearchFields(m)) && !sameCode(q, m.memberNo)) return false;
     return true;
   });
+  if (q && list.length > 1){
+    list.sort((a, b) => memberSearchRank(q, a) - memberSearchRank(q, b) ||
+      String(b.lastDate || '').localeCompare(String(a.lastDate || '')));
+  }
   const limit = pageLimit('memberLimit');
   const shown = list.length > limit ? list.slice(0, limit) : list;
 
@@ -3520,7 +3548,7 @@ function loadScannerLib(){
 function handleScanResult(code){
   const v = String(code).trim();
   const list = buildMembers();
-  let m = list.find(x => x.memberNo && String(x.memberNo).trim().toUpperCase() === v.toUpperCase());
+  let m = list.find(x => x.memberNo && sameCode(x.memberNo, v));
   if (!m) m = list.find(x => canonPhone(x.phone) && canonPhone(x.phone) === canonPhone(v) && canonPhone(v).length >= 3);
   if (!m) m = list.find(x => x.name && normText(x.name) === normText(v));
   if (!m){ const hits = findMembers(v); if (hits.length === 1) m = hits[0]; }
@@ -3567,9 +3595,10 @@ function wireGlobal(){
       if (can('members','view')) go('members');
       return;
     }
-    /* 1) مطابقة تامة لاسم/تليفون/رقم عضوية → فتح العضو مباشرة */
+    /* 1) مطابقة تامة لرقم العضوية أو الاسم/التليفون → فتح العضو مباشرة */
     const hits = findMembers(q);
-    const exact = hits.filter(m => matchExact(q, [m.name, m.phone, m.memberNo]));
+    const codeHits = hits.filter(m => sameCode(q, m.memberNo));
+    const exact = codeHits.length ? codeHits : hits.filter(m => matchExact(q, [m.name, m.phone, m.memberNo]));
     if (exact.length === 1 && can('members','view')){ viewMember(exact[0].key); return; }
     /* 2) نتائج جزئية → قائمة الأعضاء بالفلتر */
     if (hits.length && can('members','view')){ UI.memberQuery = q; go('members'); return; }
