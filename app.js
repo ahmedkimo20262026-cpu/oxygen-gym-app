@@ -3531,6 +3531,53 @@ function openScanner(onResult){
     msg.textContent = 'تعذّر تحميل مكتبة المسح — استخدم الإدخال اليدوي بالأعلى.';
   });
 }
+/* ---------------------------------------------------------
+   تسجيل دخول عضو سريع بمسح باركود الكارت (من شاشة الدخول)
+--------------------------------------------------------- */
+function loginByBarcode(){
+  openScanner(v => {
+    const code = String(v || '').trim();
+    if (!code){ toast('لم يتم قراءة رقم', 'err'); return; }
+    const list = buildMembers();
+    // 1) بحث دقيق برقم العضوية (يتجاهل الأصفار البادئة والأرقام العربية)
+    let m = list.find(x => x.memberNo && sameCode(x.memberNo, code));
+    // 2) بحث بالتليفون المطابق تمامًا
+    if (!m){
+      const cp = canonPhone(code);
+      if (cp.length >= 3) m = list.find(x => x.phone && canonPhone(x.phone) === cp);
+    }
+    // 3) بحث بالاسم المطابق تمامًا
+    if (!m) m = list.find(x => x.name && normText(x.name) === normText(code));
+    // 4) نتائج جزئية لو عضو واحد فقط
+    if (!m){
+      const hits = list.filter(x => matchQuery(code, memberSearchFields(x)) || sameCode(code, x.memberNo));
+      if (hits.length === 1) m = hits[0];
+    }
+    if (!m){
+      toast('لم يتم العثور على عضو بهذا الرقم أو التليفون', 'err');
+      return;
+    }
+    const acc = findAccountByPhone(m.phone);
+    if (acc && !acc.active){ toast('حساب العضو غير مفعل', 'err'); return; }
+    USER = {
+      kind:'member',
+      username: normPhone(m.phone),
+      name: m.name || 'عضو',
+      phone: normPhone(m.phone),
+      memberId: m.memberNo || '',
+      role: 'member'
+    };
+    try{
+      localStorage.setItem(SESSION_KEY, 'member:' + normPhone(m.phone));
+      if (acc) localStorage.setItem('member_acc_' + acc.id, '1');
+    }catch(e){}
+    enterApp();
+  });
+}
+
+/* ---------------------------------------------------------
+   مكتبة المسح
+--------------------------------------------------------- */
 let _scanLibP = null;
 function loadScannerLib(){
   if (typeof Html5Qrcode !== 'undefined') return Promise.resolve();
@@ -3651,6 +3698,8 @@ function wireGlobal(){
     e.preventDefault();
     doLogin($('#username').value, $('#password').value);
   });
+  const btnBar = $('#btnLoginBarcode');
+  if (btnBar) btnBar.addEventListener('click', loginByBarcode);
   $('#demoList').addEventListener('click', e => {
     const r = e.target.closest('.demo-row');
     if (!r) return;
