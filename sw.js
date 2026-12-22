@@ -1,11 +1,12 @@
 /* خدمة التخزين العرضي (Service Worker) لتشغيل التطبيق بدون إنترنت */
-const CACHE = 'gym-cache-v7';
+const CACHE = 'gym-cache-v8';
 const SHELL = [
   './',
   './index.html',
   './style.css',
   './app.js',
   './data.js',
+  './qrcode.min.js',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',

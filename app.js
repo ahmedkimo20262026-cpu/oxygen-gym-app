@@ -2594,6 +2594,132 @@ function openUserForm(id){
 }
 
 /* =========================================================
+   باركود QR لفتح التطبيق على الموبايل
+========================================================= */
+const PUBLIC_APP_URL = 'https://ahmedkimo20262026-cpu.github.io/oxygen-gym-app/';
+
+function appOpenUrl(){
+  const custom = String((DB && DB.settings && DB.settings.appUrl) || '').trim();
+  if (custom) return custom;
+  const h = location.hostname;
+  if (/\.github\.io$/i.test(h) || (location.protocol === 'https:' && h)){
+    return location.origin + location.pathname.replace(/index\.html?$/i, '');
+  }
+  return PUBLIC_APP_URL;
+}
+
+/* توليد باركود QR كـ SVG — forImage=true لإصدار بأبعاد ثابتة للتحميل/الطباعة */
+function qrSvgMarkup(text, px, forImage){
+  if (typeof qrcode !== 'function') return '';
+  try{
+    const qr = qrcode(0, 'M');
+    qr.addData(String(text || ''));
+    qr.make();
+    if (forImage) return qr.createSvgTag({ cellSize: 16, margin: 2, scalable: false });
+    let svg = qr.createSvgTag({ cellSize: 8, margin: 4, scalable: true });
+    const size = Number(px) || 240;
+    return svg.replace('<svg ', '<svg style="display:block;width:' + size + 'px;height:' + size + 'px;max-width:100%" ');
+  }catch(e){ console.warn('qr', e); return ''; }
+}
+function qrBoxHtml(url, px){
+  const svg = qrSvgMarkup(url, px, false);
+  return svg ? '<div class="qr-box">' + svg + '</div>'
+             : '<div class="notice warn">تعذّر توليد الباركود — تأكد من تحميل الصفحة كاملة.</div>';
+}
+
+/* نافذة عرض الباركود (من شاشة الدخول أو أي مكان) */
+function openAppQrModal(){
+  const url = appOpenUrl();
+  openModal('📱 باركود فتح التطبيق على الموبايل',
+    '<div class="qr-modal">' +
+      '<div class="notice">📷 افتح كاميرا الموبايل ووجّهها نحو الباركود — سيظهر رابط التطبيق، اضغط عليه ليفتح مباشرة.</div>' +
+      qrBoxHtml(url, 250) +
+      '<div class="qr-url" dir="ltr">' + esc(url) + '</div>' +
+    '</div>',
+    '<button class="btn" onclick="closeModal()">إغلاق</button>' +
+    '<button class="btn btn-accent" id="btnModalPrintQr">🖨️ طباعة الباركود</button>');
+  const p = $('#btnModalPrintQr');
+  if (p) p.addEventListener('click', () => printAppQr(appOpenUrl()));
+}
+
+/* فتح نافذة طباعة بملصق جاهز (اسم الجيم + الباركود + تعليمات المسح) */
+function printAppQr(url){
+  const svg = qrSvgMarkup(url, 0, true);
+  if (!svg){ toast('تعذّر توليد الباركود', 'err'); return; }
+  const gym = (DB.settings && DB.settings.gymName) || 'الجيم';
+  const w = window.open('', '_blank');
+  if (!w){ toast('المتصفح منع فتح نافذة الطباعة — استخدم زر تحميل PNG', 'warn'); return; }
+  const doc =
+    '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">' +
+    '<title>باركود فتح التطبيق - ' + esc(gym) + '</title><style>' +
+    '*{box-sizing:border-box}body{margin:0;font-family:Tahoma,Arial,sans-serif;background:#fff;color:#111;' +
+    'display:flex;align-items:center;justify-content:center;min-height:100vh;padding:28px}' +
+    '.poster{width:640px;text-align:center;border:3px solid #111;border-radius:26px;padding:34px 30px 30px}' +
+    '.poster h1{margin:0 0 6px;font-size:34px}.poster .sub{font-size:18px;color:#444;margin:0 0 18px}' +
+    '.qr{display:flex;justify-content:center;margin:10px 0 12px}.qr svg{width:360px;height:360px;max-width:100%;height:auto}' +
+    '.cta{font-size:27px;font-weight:800;margin:4px 0 8px}.hint{font-size:16px;color:#333;margin:0 0 14px}' +
+    '.url{direction:ltr;font-family:Consolas,monospace;font-size:13px;color:#555;word-break:break-all;margin-top:10px}' +
+    '@media print{body{min-height:auto;padding:0}}' +
+    '</style></head><body><div class="poster">' +
+    '<h1>' + esc(gym) + '</h1><p class="sub">نظام إدارة الجيم</p>' +
+    '<div class="qr">' + svg + '</div>' +
+    '<div class="cta">امسح الكود لفتح التطبيق</div>' +
+    '<p class="hint">وجّه كاميرا الموبايل نحو الباركود ثم اضغط على الرابط الظاهر</p>' +
+    '<div class="url">' + esc(url) + '</div>' +
+    '</div></body></html>';
+  w.document.open();
+  w.document.write(doc);
+  w.document.close();
+  setTimeout(() => { try{ w.focus(); w.print(); }catch(e){} }, 500);
+}
+
+/* تحميل الباركود كصورة PNG عالية الجودة */
+function downloadAppQrPng(url){
+  const svg = qrSvgMarkup(url, 0, true);
+  if (!svg){ toast('تعذّر توليد الباركود', 'err'); return; }
+  const svgUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+  const img = new Image();
+  img.onload = () => {
+    try{
+      const size = 1024;
+      const c = document.createElement('canvas');
+      c.width = size; c.height = size;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, size, size);
+      ctx.drawImage(img, 0, 0, size, size);
+      URL.revokeObjectURL(svgUrl);
+      c.toBlob(b => {
+        if (!b){ toast('تعذّر إنشاء الصورة', 'err'); return; }
+        const href = URL.createObjectURL(b);
+        const a = document.createElement('a');
+        a.href = href; a.download = 'gym-app-qr.png';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(href), 3000);
+        toast('تم تحميل صورة الباركود');
+      }, 'image/png');
+    }catch(e){ URL.revokeObjectURL(svgUrl); toast('تعذّر إنشاء الصورة', 'err'); }
+  };
+  img.onerror = () => { URL.revokeObjectURL(svgUrl); toast('تعذّر إنشاء الصورة', 'err'); };
+  img.src = svgUrl;
+}
+
+function copyQrLink(text){
+  const fallback = () => {
+    try{
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      toast(ok ? 'تم نسخ الرابط' : 'تعذّر نسخ الرابط', ok ? 'ok' : 'err');
+    }catch(e){ toast('تعذّر نسخ الرابط', 'err'); }
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(() => toast('تم نسخ الرابط'), fallback);
+  } else fallback();
+}
+
+/* =========================================================
    الإعدادات
 ========================================================= */
 PAGES.settings = function(){
@@ -2641,6 +2767,24 @@ PAGES.settings = function(){
     </div>
   </div>
 
+  <div class="panel">
+    <div class="panel-head"><h3>📱 باركود فتح التطبيق على الموبايل (QR)</h3></div>
+    <div class="panel-body qr-panel">
+      <div class="qr-view" id="settingsQrBox">${qrBoxHtml(appOpenUrl(), 230)}</div>
+      <div class="qr-side">
+        <div class="notice">📷 امسح الباركود بكاميرا الموبايل ليفتح التطبيق مباشرة — اطبعه وعلّقه عند الاستقبال أو على كروت الأعضاء.</div>
+        <label class="field"><span>رابط التطبيق داخل الباركود</span>
+          <input id="settingsQrUrl" dir="ltr" value="${esc(appOpenUrl())}" placeholder="${PUBLIC_APP_URL}"></label>
+        <div class="qr-actions">
+          <button type="button" class="btn btn-accent" id="btnSettingsPrintQr">🖨️ طباعة الباركود</button>
+          <button type="button" class="btn" id="btnSettingsDownloadQr">⬇️ تحميل PNG</button>
+          <button type="button" class="btn" id="btnSettingsCopyQr">📋 نسخ الرابط</button>
+        </div>
+        <div class="small mut">لو التطبيق شغال محليًا على اللاب، الباركود يستخدم رابط النسخة المنشورة تلقائيًا. عدّل الرابط لو عندك رابط آخر.</div>
+      </div>
+    </div>
+  </div>
+
   <div id="cloudPanelHost">${cloudPanelHtml()}</div>
 
   <div class="panel">
@@ -2656,6 +2800,21 @@ PAGES.settings = function(){
 
 AFTER.settings = function(){
   if (typeof wireCloudPanel === 'function') wireCloudPanel();
+
+  const qrUrlField = $('#settingsQrUrl');
+  const qrBoxHost = $('#settingsQrBox');
+  const qrUrlNow = () => ((qrUrlField && qrUrlField.value.trim()) || appOpenUrl());
+  if (qrUrlField) qrUrlField.addEventListener('change', () => {
+    DB.settings.appUrl = qrUrlField.value.trim();
+    saveDB();
+    if (qrBoxHost) qrBoxHost.innerHTML = qrBoxHtml(qrUrlNow(), 230);
+  });
+  const bPrintQr = $('#btnSettingsPrintQr');
+  if (bPrintQr) bPrintQr.addEventListener('click', () => printAppQr(qrUrlNow()));
+  const bDownQr = $('#btnSettingsDownloadQr');
+  if (bDownQr) bDownQr.addEventListener('click', () => downloadAppQrPng(qrUrlNow()));
+  const bCopyQr = $('#btnSettingsCopyQr');
+  if (bCopyQr) bCopyQr.addEventListener('click', () => copyQrLink(qrUrlNow()));
 
   $('#saveSettings').addEventListener('click', () => {
     const f = $('#settingsForm');
@@ -3532,50 +3691,6 @@ function openScanner(onResult){
   });
 }
 /* ---------------------------------------------------------
-   تسجيل دخول عضو سريع بمسح باركود الكارت (من شاشة الدخول)
---------------------------------------------------------- */
-function loginByBarcode(){
-  openScanner(v => {
-    const code = String(v || '').trim();
-    if (!code){ toast('لم يتم قراءة رقم', 'err'); return; }
-    const list = buildMembers();
-    // 1) بحث دقيق برقم العضوية (يتجاهل الأصفار البادئة والأرقام العربية)
-    let m = list.find(x => x.memberNo && sameCode(x.memberNo, code));
-    // 2) بحث بالتليفون المطابق تمامًا
-    if (!m){
-      const cp = canonPhone(code);
-      if (cp.length >= 3) m = list.find(x => x.phone && canonPhone(x.phone) === cp);
-    }
-    // 3) بحث بالاسم المطابق تمامًا
-    if (!m) m = list.find(x => x.name && normText(x.name) === normText(code));
-    // 4) نتائج جزئية لو عضو واحد فقط
-    if (!m){
-      const hits = list.filter(x => matchQuery(code, memberSearchFields(x)) || sameCode(code, x.memberNo));
-      if (hits.length === 1) m = hits[0];
-    }
-    if (!m){
-      toast('لم يتم العثور على عضو بهذا الرقم أو التليفون', 'err');
-      return;
-    }
-    const acc = findAccountByPhone(m.phone);
-    if (acc && !acc.active){ toast('حساب العضو غير مفعل', 'err'); return; }
-    USER = {
-      kind:'member',
-      username: normPhone(m.phone),
-      name: m.name || 'عضو',
-      phone: normPhone(m.phone),
-      memberId: m.memberNo || '',
-      role: 'member'
-    };
-    try{
-      localStorage.setItem(SESSION_KEY, 'member:' + normPhone(m.phone));
-      if (acc) localStorage.setItem('member_acc_' + acc.id, '1');
-    }catch(e){}
-    enterApp();
-  });
-}
-
-/* ---------------------------------------------------------
    مكتبة المسح
 --------------------------------------------------------- */
 let _scanLibP = null;
@@ -3698,8 +3813,8 @@ function wireGlobal(){
     e.preventDefault();
     doLogin($('#username').value, $('#password').value);
   });
-  const btnBar = $('#btnLoginBarcode');
-  if (btnBar) btnBar.addEventListener('click', loginByBarcode);
+  const btnBar = $('#btnShowAppQr');
+  if (btnBar) btnBar.addEventListener('click', openAppQrModal);
   $('#demoList').addEventListener('click', e => {
     const r = e.target.closest('.demo-row');
     if (!r) return;
