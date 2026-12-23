@@ -65,6 +65,13 @@ let syncDirty = false;
 let syncTimer = null;
 let syncSuppress = false;
 let syncPollTimer = null;
+let syncPollBound = false;
+let lastAutoSync = 0;
+function cloudAutoSync(){
+  if (!cloudOnline()) return;
+  if (Date.now() - lastAutoSync < 5000) return;
+  cloudSync(true);
+}
 
 /* ---------- تخزين محلي لإعدادات المزامنة ---------- */
 function syncLoad(){
@@ -171,6 +178,14 @@ async function cloudRead(){
   if (!rows || !rows.length) return null;
   return rows[0];
 }
+/* قراءة خفيفة جدًا: تاريخ آخر تحديث فقط (بدون تنزيل البيانات) — لمعرفة هل فيه جديد */
+async function cloudPeek(){
+  if (!(await cloudEnsure())) return null;
+  const res = await cloudReq('/rest/v1/' + CLOUD_TABLE + '?id=eq.' + CLOUD_ROW + '&select=updated_at,device_id');
+  const rows = await res.json();
+  if (!rows || !rows.length) return null;
+  return rows[0];
+}
 
 async function cloudWrite(){
   if (!(await cloudEnsure())) return false;
@@ -247,11 +262,19 @@ async function cloudPush(){
 async function cloudSync(silent){
   if (!cloudOnline() || syncBusy) return false;
   syncBusy = true;
-  SYNC.status = 'connecting'; SYNC.message = 'جارٍ المزامنة...';
-  updateCloudUI();
+  lastAutoSync = Date.now();
+  if (!silent){ SYNC.status = 'connecting'; SYNC.message = 'جارٍ المزامنة...'; updateCloudUI(); }
   try{
     if (syncDirty) await cloudWrite();
-    const row = await cloudRead();
+    /* فحص خفيف أولًا (حجم صغير جدًا): لو مفيش جديد في السحابة والمحلي فيه بيانات → لا ننزّل شيئًا */
+    const meta = await cloudPeek();
+    if (meta && !dbLooksEmpty() && meta.updated_at === SYNC.lastSeen){
+      SYNC.status = 'ok';
+      SYNC.message = 'آخر مزامنة: ' + new Date().toLocaleTimeString('en-GB');
+      updateCloudUI();
+      return true;
+    }
+    const row = meta ? await cloudRead() : null;
     if (!row){
       /* السحابة فاضية: ارفع بياناتك — ما ترفعش قاعدة فاضية على جهاز جديد */
       if (dbLooksEmpty()){
@@ -314,15 +337,20 @@ async function cloudSync(silent){
 
 function cloudStartPolling(){
   if (syncPollTimer) clearInterval(syncPollTimer);
-  syncPollTimer = setInterval(() => { if (cloudOnline()) cloudSync(true); }, 45000);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && cloudOnline()) cloudSync(true);
-  });
-  window.addEventListener('focus', () => { if (cloudOnline()) cloudSync(true); });
+  syncPollTimer = setInterval(cloudAutoSync, 45000);
+  if (!syncPollBound){
+    syncPollBound = true;
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) cloudAutoSync(); });
+    window.addEventListener('focus', cloudAutoSync);
+  }
 }
 
 async function cloudInit(){
   syncLoad();
+  if (window._seedReloaded){
+    window._seedReloaded = false;
+    if (cloudOnline()) syncDirty = true;
+  }
   if (!cloudConfigured()){
     SYNC.status = 'off';
     SYNC.message = 'المزامنة غير مهيأة';

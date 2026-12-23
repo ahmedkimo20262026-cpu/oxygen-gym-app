@@ -89,10 +89,12 @@ function periodShort(p){
 }
 function periodBadge(x){ const p = periodOf(x); return p ? periodLabel(p) : '—'; }
 function dataPeriods(){
+  if (_periodsCache) return _periodsCache;
   const set = new Set();
   DB.transactions.forEach(t => { const p = periodOf(t); if (p) set.add(p); });
   DB.expenses.forEach(e => { const p = periodOf(e); if (p) set.add(p); });
-  return Array.from(set).sort();
+  _periodsCache = Array.from(set).sort();
+  return _periodsCache;
 }
 const PAY_METHODS = [
   { key:'cash',     label:'كاش',          color:'#22c55e' },
@@ -144,10 +146,12 @@ function normType(s){
 const TYPE_BASE = ['BODYBUILDING','FITNESS','CONDITIONING'];
 /* كل الأقسام — الأقسام الأساسية دائمًا + أي قسم آخر موجود في البيانات */
 function allTypes(){
+  if (_typesCache) return _typesCache;
   const seen = new Set();
   (DB && DB.transactions || []).forEach(t => { const v = normType(t.type); if (v) seen.add(v); });
   const rest = Array.from(seen).filter(v => TYPE_BASE.indexOf(v) < 0).sort();
-  return TYPE_BASE.concat(rest);
+  _typesCache = TYPE_BASE.concat(rest);
+  return _typesCache;
 }
 /* الإيراد لكل قسم — يغطي كل الاشتراكات حتى يساوي إجمالي المبيعات بالظبط */
 function deptBreakdown(txs){
@@ -177,6 +181,8 @@ function deptBreakdown(txs){
 --------------------------------------------------------- */
 function normText(s){
   return String(s == null ? '' : s)
+    .replace(/[\u0660-\u0669]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x0660 + 48)) /* ٠-٩ → 0-9 */
+    .replace(/[\u06F0-\u06F9]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x06F0 + 48)) /* ۰-۹ → 0-9 */
     .replace(/[\u064B-\u0652\u0670\u0640]/g, '')   /* تشكيل + تطويل */
     .replace(/[\u0623\u0625\u0622\u0671\u0627]/g, '\u0627') /* أ إ آ ٱ ا → ا */
     .replace(/\u0649/g, '\u064A')                  /* ى → ي */
@@ -218,12 +224,34 @@ function matchExact(q, parts){
   }
   return false;
 }
+/* تطابق كود العضوية (يتجاهل فرق حالة الأحرف والأصفار البادئة) */
+function sameCode(a, b){
+  const x = normText(a), y = normText(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  if (/^\d+$/.test(x) && /^\d+$/.test(y)) return x.replace(/^0+/, '') === y.replace(/^0+/, '');
+  return false;
+}
+/* ترتيب نتائج البحث حسب الدقة: الكود المطابق تمامًا أولًا ثم التليفون ثم الاسم... */
+function memberSearchRank(q, m){
+  const nq = normText(q);
+  if (!nq) return 0;
+  if (sameCode(q, m.memberNo)) return 0;
+  const cq = canonPhone(q);
+  const ph = m.phone ? canonPhone(m.phone) : '';
+  if (cq.length >= 3 && ph && ph === cq) return 1;
+  if (normText(m.name) === nq) return 2;
+  const no = normText(m.memberNo);
+  if (no && no.indexOf(nq) === 0) return 3;
+  if (cq.length >= 3 && ph && ph.indexOf(cq) === 0) return 4;
+  return 5;
+}
 function memberSearchFields(m){
   return [m.name, m.phone, m.memberNo, (m.types||[]).join(' '), (m.packages||[]).join(' ')];
 }
 function findMembers(q){
   if (!normText(q)) return [];
-  return buildMembers().filter(m => matchQuery(q, memberSearchFields(m)));
+  return buildMembers().filter(m => matchQuery(q, memberSearchFields(m)) || sameCode(q, m.memberNo));
 }
 
 /* ---------------------------------------------------------
@@ -236,8 +264,24 @@ const UI = { memberQuery:'', memberStatus:'all', memberType:'all',
              txMonth:'all', txQuery:'', exMonth:'all', payMonth:'all',
              reportMonth:'all', attQuery:'' };
 
+/* ---------------------------------------------------------
+   كاشات الأداء — تُبطَل تلقائيًا مع أي تعديل في البيانات
+--------------------------------------------------------- */
+const ROW_PAGE = 120;           /* عدد الصفوف المعروضة أول مرة (ثم +120 مع «عرض المزيد») */
+let _dataRev = 0;
+let _memCache = null;           /* { rev, list, byKey, byPhone, byNo, byName } */
+let _periodsCache = null;
+let _typesCache = null;
+let _txByMonth = null;
+let _exByMonth = null;
+function bumpDataRev(){
+  _dataRev++; _memCache = null; _periodsCache = null; _typesCache = null;
+  _txByMonth = null; _exByMonth = null;
+}
+function pageLimit(key){ if (!UI[key]) UI[key] = ROW_PAGE; return UI[key]; }
+
 /* إصدار البيانات المضمّنة — يُستبدل transactions/expenses تلقائيًا عند تغيّره مع الحفاظ على باقي البيانات */
-const SEED_VERSION = 2;
+const SEED_VERSION = 3;
 
 function defaultDB(){
   const roles = JSON.parse(JSON.stringify(DEFAULT_ROLES));
@@ -291,19 +335,23 @@ function loadDB(){
           db.expenses     = (SEED.expenses     || []).map(o => Object.assign({}, o));
           if (db.seq){ db.seq.tx = 0; db.seq.ex = 0; }
           db.seedVersion = SEED_VERSION;
+          window._seedReloaded = true;
           try{ localStorage.setItem(STORE_KEY, JSON.stringify(db)); }catch(e){}
         }
+        bumpDataRev();
         return db;
       }
     }
   }catch(e){ console.warn('loadDB', e); }
   const db = defaultDB();
   try{ localStorage.setItem(STORE_KEY, JSON.stringify(db)); }catch(e){}
+  bumpDataRev();
   return db;
 }
 function saveDB(){
   try{ localStorage.setItem(STORE_KEY, JSON.stringify(db0())); }
   catch(e){ toast('تعذّر حفظ البيانات', 'err'); }
+  bumpDataRev();
   if (typeof cloudMarkDirty === 'function') cloudMarkDirty();
 }
 function db0(){ return DB; }
@@ -363,6 +411,7 @@ function memberKey(t){
 }
 
 function buildMembers(){
+  if (_memCache && _memCache.rev === _dataRev) return _memCache.list;
   const map = new Map();
   for (const t of DB.transactions){
     if (!t || !t.name) continue;
@@ -406,13 +455,24 @@ function buildMembers(){
     m.paid = Math.round(m.paid);
   });
   out.sort((a,b) => (b.lastDate||'').localeCompare(a.lastDate||''));
+  /* فهارس بحث سريعة: المفتاح / التليفون / رقم العضوية / الاسم (الأحدث أولًا عند التكرار) */
+  const byKey = new Map(), byPhone = new Map(), byNo = new Map(), byName = new Map();
+  out.forEach(m => {
+    byKey.set(m.key, m);
+    const ph = m.phone ? canonPhone(m.phone) : '';
+    if (ph && !byPhone.has(ph)) byPhone.set(ph, m);
+    const no = m.memberNo ? String(m.memberNo).trim().toUpperCase() : '';
+    if (no && !byNo.has(no)) byNo.set(no, m);
+    const nm = normName(m.name).toLowerCase();
+    if (nm && !byName.has(nm)) byName.set(nm, m);
+  });
+  _memCache = { rev:_dataRev, list:out, byKey:byKey, byPhone:byPhone, byNo:byNo, byName:byName };
   return out;
 }
 
 function membersIndex(){
-  const idx = new Map();
-  buildMembers().forEach(m => idx.set(m.key, m));
-  return idx;
+  buildMembers();
+  return _memCache.byKey;
 }
 
 /* ---------------------------------------------------------
@@ -664,8 +724,18 @@ const AFTER = {};
 
 function sum(arr, f){ return arr.reduce((a, b) => a + (Number(f(b)) || 0), 0); }
 function txPaid(t){ return (Number(t.cash)||0) + (Number(t.visa)||0) + (Number(t.instapay)||0) + (Number(t.vodafone)||0); }
-function monthTx(m){ const p = (!m || m === 'all') ? null : String(m); return DB.transactions.filter(t => !p || periodOf(t) === p); }
-function monthEx(m){ const p = (!m || m === 'all') ? null : String(m); return DB.expenses.filter(e => !p || periodOf(e) === p); }
+function monthTx(m){
+  const key = (!m || m === 'all') ? '*' : String(m);
+  if (!_txByMonth) _txByMonth = Object.create(null);
+  if (!_txByMonth[key]) _txByMonth[key] = DB.transactions.filter(t => key === '*' || periodOf(t) === key);
+  return _txByMonth[key];
+}
+function monthEx(m){
+  const key = (!m || m === 'all') ? '*' : String(m);
+  if (!_exByMonth) _exByMonth = Object.create(null);
+  if (!_exByMonth[key]) _exByMonth[key] = DB.expenses.filter(e => key === '*' || periodOf(e) === key);
+  return _exByMonth[key];
+}
 function exTotal(e){ return (Number(e.cash)||0)+(Number(e.visa)||0)+(Number(e.instapay)||0)+(Number(e.vodafone)||0)+(Number(e.advance)||0)+(Number(e.salaries)||0)+(Number(e.paidFromRemaining)||0); }
 function salesTotal(list){ return sum(list, t => Number(t.amount)||0); }
 function expensesTotal(list){ return sum(list, exTotal); }
@@ -695,6 +765,22 @@ PAGES.dashboard = function(){
   const soon   = ms.filter(m => m.status === 'soon').length;
   const expired= ms.filter(m => m.status === 'expired').length;
   const txs = DB.transactions, exps = DB.expenses;
+  const today = todayISO();
+  const todayAtt = DB.attendance.filter(a => a.date === today);
+  const todayAttCount = todayAtt.length;
+  const renewalRate = (active + expired) > 0 ? Math.round((active / (active + expired)) * 100) : 0;
+
+  // Birthdays
+  const mmdd = today.substring(5); // "MM-DD"
+  const birthdaysToday = ms.filter(m => m.birthDate && m.birthDate.substring(5) === mmdd);
+
+  // Peak Hours Calculation (last 30 days)
+  const hourCounts = new Array(24).fill(0);
+  const thirtyDaysAgo = addDays(today, -30);
+  DB.attendance.filter(a => a.date >= thirtyDaysAgo && a.time).forEach(a => {
+    const h = parseInt(a.time.split(':')[0]);
+    if (!isNaN(h)) hourCounts[h]++;
+  });
 
   const periods = dataPeriods();
   const salesByMonth = periods.map(p => ({ label:periodShort(p), value: salesTotal(monthTx(p)) }));
@@ -714,35 +800,87 @@ PAGES.dashboard = function(){
 
   const latest = DB.transactions.slice().sort((a,b) => (b.date||'').localeCompare(a.date||'')).slice(0, 8);
 
+  // Render Chart.js after mount
+  setTimeout(() => {
+    try {
+      const ctxSales = document.getElementById('salesChartCanvas');
+      if (ctxSales && window.Chart) {
+        new Chart(ctxSales, {
+          type: 'bar',
+          data: {
+            labels: salesByMonth.map(x => x.label),
+            datasets: [{ label: 'المبيعات', data: salesByMonth.map(x => x.value), backgroundColor: '#3b82f6', borderRadius: 6 }]
+          },
+          options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+        });
+      }
+      const ctxExp = document.getElementById('expChartCanvas');
+      if (ctxExp && window.Chart) {
+        new Chart(ctxExp, {
+          type: 'line',
+          data: {
+            labels: expByMonth.map(x => x.label),
+            datasets: [{ label: 'المصروفات', data: expByMonth.map(x => x.value), borderColor: '#ef4444', backgroundColor: 'rgba(239,68,68,0.1)', fill: true, tension: 0.3 }]
+          },
+          options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+        });
+      }
+      const ctxPay = document.getElementById('payChartCanvas');
+      if (ctxPay && window.Chart) {
+        new Chart(ctxPay, {
+          type: 'doughnut',
+          data: {
+            labels: methods.map(x => x.label),
+            datasets: [{ data: methods.map(x => x.value), backgroundColor: ['#10b981', '#3b82f6', '#f59e0b', '#8b5cf6', '#ec4899'] }]
+          },
+          options: { responsive: true, maintainAspectRatio: false }
+        });
+      }
+      const ctxPeak = document.getElementById('peakChartCanvas');
+      if (ctxPeak && window.Chart) {
+        new Chart(ctxPeak, {
+          type: 'line',
+          data: {
+            labels: hourCounts.map((_, i) => i + ':00'),
+            datasets: [{ label: 'عدد الزيارات', data: hourCounts, borderColor: '#8b5cf6', backgroundColor: 'rgba(139,92,246,0.1)', fill: true, tension: 0.4 }]
+          },
+          options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+        });
+      }
+    } catch(e){ console.error('chart err', e); }
+  }, 100);
+
   return `
   ${txs.length === 0 ? `<div class="notice warn">⚠️ لا توجد بيانات بعد على هذا الجهاز.
     ${cloudOnline() ? 'اضغط «مزامنة الآن» من شاشة الإعدادات لسحب البيانات من السحابة.'
       : 'اتصل بالمزامنة السحابية من شاشة الإعدادات، أو استورد نسخة احتياطية من نفس الشاشة.'}
     <button class="btn btn-sm" data-go="settings" style="margin-right:8px">فتح الإعدادات</button></div>` : ''}
   <div class="kpis">
+    ${kpi('k-green', '🟢', 'حضور اليوم (Live)', fmt(todayAttCount), 'عضو تواجد اليوم بالجيم')}
+    ${kpi('k-blue', '📊', 'نسبة التجديد', renewalRate + '%', 'نشط من إجمالي الأعضاء')}
+    ${kpi('k-purple', '🎂', 'أعياد ميلاد اليوم', fmt(birthdaysToday.length), 'كل سنة وهم طيبين! 🎉')}
     ${kpi('', '👥', 'إجمالي الأعضاء', fmt(ms.length), fmt(active) + ' نشط · ' + fmt(expired) + ' منتهي')}
     ${kpi('k-yellow', '⏳', 'قاربون على الانتهاء', fmt(soon), 'خلال ' + DB.settings.expirySoonDays + ' يوم')}
     ${kpi('k-green', '💰', 'إجمالي المبيعات', fmt(totalSales), 'لجميع الشهور')}
     ${kpi('k-red', '🧾', 'إجمالي المصروفات', fmt(totalExp), 'لجميع الشهور')}
     ${kpi('k-blue', '📈', 'صافي الربح', fmt(totalSales - totalExp), 'المبيعات − المصروفات')}
-    ${kpi('k-purple', '⏰', 'المتبقيات على العملاء', fmt(due), 'لم يتم تحصيلها')}
   </div>
 
   <div class="grid2">
     <div class="panel">
       <div class="panel-head"><h3>📊 المبيعات الشهرية</h3><span class="badge b-acc">${DB.settings.currency}</span></div>
-      <div class="panel-body">${barChart(salesByMonth)}</div>
+      <div class="panel-body" style="height:240px; position:relative;"><canvas id="salesChartCanvas"></canvas></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><h3>🧾 المصروفات الشهرية</h3></div>
-      <div class="panel-body">${barChart(expByMonth, 'linear-gradient(180deg,#ef4444,#b91c1c)')}</div>
+      <div class="panel-head"><h3>⏰ أوقات الذروة (آخر 30 يوم)</h3></div>
+      <div class="panel-body" style="height:240px; position:relative;"><canvas id="peakChartCanvas"></canvas></div>
     </div>
   </div>
 
   <div class="grid2">
     <div class="panel">
       <div class="panel-head"><h3>💳 توزيع طرق الدفع</h3></div>
-      <div class="panel-body">${donut(methods, 'الإجمالي', sum(methods, m => m.value))}</div>
+      <div class="panel-body" style="height:240px; position:relative;"><canvas id="payChartCanvas"></canvas></div>
     </div>
     <div class="panel">
       <div class="panel-head"><h3>⏳ اشتراكات قاربت على الانتهاء</h3>
@@ -796,9 +934,15 @@ PAGES.members = function(){
     if (UI.memberStatus !== 'all' && m.status !== UI.memberStatus) return false;
     if (UI.memberType === '__none__'){ if (m.types.length) return false; }
     else if (UI.memberType !== 'all' && m.types.indexOf(UI.memberType) < 0) return false;
-    if (q && !matchQuery(q, memberSearchFields(m))) return false;
+    if (q && !matchQuery(q, memberSearchFields(m)) && !sameCode(q, m.memberNo)) return false;
     return true;
   });
+  if (q && list.length > 1){
+    list.sort((a, b) => memberSearchRank(q, a) - memberSearchRank(q, b) ||
+      String(b.lastDate || '').localeCompare(String(a.lastDate || '')));
+  }
+  const limit = pageLimit('memberLimit');
+  const shown = list.length > limit ? list.slice(0, limit) : list;
 
   const canAdd = can('members','add');
   const canEd  = can('members','edit');
@@ -814,7 +958,7 @@ PAGES.members = function(){
 
   <div class="panel">
     <div class="panel-head">
-      <h3>👥 قائمة الأعضاء <span class="mut small">(${fmt(list.length)} من ${fmt(all.length)})</span></h3>
+      <h3>👥 قائمة الأعضاء <span class="mut small">(عرض ${fmt(shown.length)} من ${fmt(list.length)} — إجمالي ${fmt(all.length)})</span></h3>
       <div class="toolbar">
         <input class="input search" id="mSearch" placeholder="🔎 اسم / تليفون / رقم عضوية..." value="${esc(UI.memberQuery)}">
         <select class="select" id="mStatus">
@@ -834,7 +978,8 @@ PAGES.members = function(){
         <button class="btn" id="btnScanMember">📷 مسح باركود</button>
         ${canAdd ? '<button class="btn btn-accent" id="btnAddMember">➕ إضافة عضو</button>' : ''}
         <button class="btn" id="btnImportCsv">📥 استيراد CSV</button>
-        <button class="btn" id="btnExportMembers">📤 تصدير</button>
+        <button class="btn" id="btnExportMembers">📤 تصدير CSV</button>
+        <button class="btn btn-accent" id="btnExportMembersExcel">📊 تصدير Excel</button>
       </div>
     </div>
     <div class="tbl-wrap">
@@ -845,7 +990,7 @@ PAGES.members = function(){
           <th>آخر اشتراك</th><th>الانتهاء</th><th>الحالة</th><th></th>
         </tr></thead>
         <tbody>
-        ${list.length ? list.map((m, i) => `<tr>
+        ${shown.length ? shown.map((m, i) => `<tr>
           <td class="num mut">${i+1}</td>
           <td><b>${esc(m.name)}</b>${m.memberNo ? '<div class="small mut">ID ' + esc(m.memberNo) + '</div>' : ''}</td>
           <td class="nowrap mono">${esc(m.phone || '—')}</td>
@@ -869,18 +1014,29 @@ PAGES.members = function(){
         </tbody>
       </table>
     </div>
+    ${list.length > shown.length ? `<div class="more-wrap"><button class="btn" id="btnMoreMembers">▼ عرض المزيد (${fmt(list.length - shown.length)} متبقي)</button></div>` : ''}
   </div>`;
 };
 
 AFTER.members = function(){
   const s = $('#mSearch');
-  if (s) s.addEventListener('input', e => { UI.memberQuery = e.target.value; const p = e.target.selectionStart; render(); const n = $('#mSearch'); if (n){ n.focus(); n.setSelectionRange(p,p); } });
-  const st = $('#mStatus'); if (st) st.addEventListener('change', e => { UI.memberStatus = e.target.value; render(); });
-  const ty = $('#mType');   if (ty) ty.addEventListener('change', e => { UI.memberType = e.target.value; render(); });
+  if (s){
+    let tm = null;
+    s.addEventListener('input', e => {
+      UI.memberQuery = e.target.value; UI.memberLimit = ROW_PAGE;
+      const p = e.target.selectionStart;
+      if (tm) clearTimeout(tm);
+      tm = setTimeout(() => { tm = null; render(); const n = $('#mSearch'); if (n){ n.focus(); n.setSelectionRange(p,p); } }, 150);
+    });
+  }
+  const st = $('#mStatus'); if (st) st.addEventListener('change', e => { UI.memberStatus = e.target.value; UI.memberLimit = ROW_PAGE; render(); });
+  const ty = $('#mType');   if (ty) ty.addEventListener('change', e => { UI.memberType = e.target.value; UI.memberLimit = ROW_PAGE; render(); });
+  const more = $('#btnMoreMembers'); if (more) more.addEventListener('click', () => { UI.memberLimit = pageLimit('memberLimit') + ROW_PAGE; render(); });
 
   const add = $('#btnAddMember'); if (add) add.addEventListener('click', () => openTxForm(null));
   const imp = $('#btnImportCsv'); if (imp) imp.addEventListener('click', importCsv);
   const exp = $('#btnExportMembers'); if (exp) exp.addEventListener('click', () => exportMembersCsv());
+  const expEx = $('#btnExportMembersExcel'); if (expEx) expEx.addEventListener('click', () => exportMembersExcel());
   const sc = $('#btnScanMember'); if (sc) sc.addEventListener('click', () => openScanner(handleScanResult));
 
   $$('[data-view-member]').forEach(b => b.addEventListener('click', () => viewMember(b.dataset.viewMember)));
@@ -1165,6 +1321,8 @@ PAGES.subscriptions = function(){
                                                 t.discount, t.note, t.accountSales, t.doneCoach,
                                                 t.withCoach, t.date]));
   list = list.slice().sort((a,b) => (b.date||'').localeCompare(a.date||''));
+  const limit = pageLimit('txLimit');
+  const shown = list.length > limit ? list.slice(0, limit) : list;
 
   const canAdd = can('subscriptions','add');
   const canEd  = can('subscriptions','edit');
@@ -1186,7 +1344,8 @@ PAGES.subscriptions = function(){
         <select class="select" id="txMonth">${monthOptions(UI.txMonth, true)}</select>
         <span class="sp"></span>
         ${canAdd ? '<button class="btn btn-accent" id="btnAddTx">➕ اشتراك جديد</button>' : ''}
-        <button class="btn" id="btnExportTx">📤 تصدير</button>
+        <button class="btn" id="btnExportTx">📤 تصدير CSV</button>
+        <button class="btn btn-accent" id="btnExportTxExcel">📊 تصدير Excel</button>
       </div>
     </div>
     <div class="tbl-wrap">
@@ -1198,7 +1357,7 @@ PAGES.subscriptions = function(){
           <th>الانتهاء</th><th>الشهر</th><th></th>
         </tr></thead>
         <tbody>
-        ${list.length ? list.map(t => {
+        ${shown.length ? shown.map(t => {
           const e = txEnd(t); const st = statusOf(e, t.date);
           return `<tr>
             <td class="nowrap">${fmtDate(t.date)}</td>
@@ -1215,6 +1374,7 @@ PAGES.subscriptions = function(){
             <td class="nowrap">${e ? fmtDate(e) : '—'}</td>
             <td><span class="badge b-mut">${periodBadge(t)}</span></td>
             <td><div class="row-actions">
+              <button class="btn btn-sm" data-print-tx="${t.id}" title="طباعة إيصال حراري">🖨️</button>
               ${canEd ? '<button class="btn btn-sm" data-edit-tx="' + t.id + '">✏️</button>' : ''}
               ${canDel ? '<button class="btn btn-sm btn-danger" data-del-tx="' + t.id + '">🗑</button>' : ''}
             </div></td>
@@ -1233,16 +1393,31 @@ PAGES.subscriptions = function(){
         </tr></tfoot>
       </table>
     </div>
+    ${list.length > shown.length ? `<div class="more-wrap"><button class="btn" id="btnMoreTx">▼ عرض المزيد (${fmt(list.length - shown.length)} متبقي من ${fmt(list.length)})</button></div>` : ''}
   </div>`;
 };
 
 AFTER.subscriptions = function(){
   const s = $('#txSearch');
-  if (s) s.addEventListener('input', e => { UI.txQuery = e.target.value; const p = e.target.selectionStart; render(); const n = $('#txSearch'); if (n){ n.focus(); n.setSelectionRange(p,p); } });
-  const mm = $('#txMonth'); if (mm) mm.addEventListener('change', e => { UI.txMonth = e.target.value; render(); });
+  if (s){
+    let tm = null;
+    s.addEventListener('input', e => {
+      UI.txQuery = e.target.value; UI.txLimit = ROW_PAGE;
+      const p = e.target.selectionStart;
+      if (tm) clearTimeout(tm);
+      tm = setTimeout(() => { tm = null; render(); const n = $('#txSearch'); if (n){ n.focus(); n.setSelectionRange(p,p); } }, 150);
+    });
+  }
+  const mm = $('#txMonth'); if (mm) mm.addEventListener('change', e => { UI.txMonth = e.target.value; UI.txLimit = ROW_PAGE; render(); });
+  const more = $('#btnMoreTx'); if (more) more.addEventListener('click', () => { UI.txLimit = pageLimit('txLimit') + ROW_PAGE; render(); });
   const a = $('#btnAddTx'); if (a) a.addEventListener('click', () => openTxForm(null));
   const x = $('#btnExportTx'); if (x) x.addEventListener('click', exportTxCsv);
+  const xEx = $('#btnExportTxExcel'); if (xEx) xEx.addEventListener('click', () => exportTxExcel());
   $$('[data-edit-tx]').forEach(b => b.addEventListener('click', () => openTxForm(Number(b.dataset.editTx))));
+  $$('[data-print-tx]').forEach(b => b.addEventListener('click', () => {
+    const tx = DB.transactions.find(x => x.id === Number(b.dataset.printTx));
+    if (tx) printReceipt(tx);
+  }));
   $$('[data-del-tx]').forEach(b => b.addEventListener('click', () => {
     const id = Number(b.dataset.delTx);
     if (!confirm('حذف هذا الاشتراك؟')) return;
@@ -1260,6 +1435,7 @@ function openTxForm(id){
     <div class="sec-title">بيانات العضو</div>
     <label class="field"><span>اسم العضو *</span><input name="name" list="pkgList" value="${v('name')}" required></label>
     <label class="field"><span>رقم التليفون</span><input name="phone" inputmode="numeric" value="${v('phone')}"></label>
+    <label class="field"><span>تاريخ الميلاد</span><input type="date" name="birthDate" value="${v('birthDate')}"></label>
     <label class="field"><span>رقم العضوية (ID)</span><input name="memberId" value="${v('memberId')}"></label>
     <label class="field"><span>القسم</span>
       <select name="type">
@@ -1314,6 +1490,7 @@ function openTxForm(id){
     if (!f.date.value){ toast('تاريخ الاشتراك مطلوب', 'err'); return; }
     const rec = {
       name: normName(f.name.value), phone: normPhone(f.phone.value),
+      birthDate: f.birthDate.value || null,
       memberId: f.memberId.value.trim(), type: normType(f.type.value),
       duration: f.duration.value.trim(), date: f.date.value,
       endDate: f.endDate.value || null, discount: f.discount.value.trim(),
@@ -1489,7 +1666,7 @@ function openAttForm(){
    البوابة والكاميرات (Hikvision) — حضور تلقائي عند الدخول
 ========================================================= */
 const GATE_SEEN_KEY = 'gym_gate_seen_v1';
-const GATE = { events:[], status:null, online:false, timer:null, camTimer:null, _seen:null, cfg:null };
+const GATE = { events:[], eventsRev:null, eventsLoaded:false, status:null, online:false, timer:null, camTimer:null, _seen:null, cfg:null };
 
 function gateSeen(){
   if (!GATE._seen){
@@ -1523,17 +1700,17 @@ function gateEventTime(ev){
   const now = new Date();
   return pad(now.getHours()) + ':' + pad(now.getMinutes());
 }
-/* مطابقة حدث البوابة بأحد الأعضاء: كارت/تليفون/اسم */
+/* مطابقة حدث البوابة بأحد الأعضاء: كارت/تليفون/اسم (باستخدام فهارس الكاش — بدون إعادة بناء) */
 function matchGateMember(ev){
-  const ms = buildMembers();
+  buildMembers();
+  const c = _memCache;
   const card = String(ev.card || '').trim();
   const digits = card.replace(/\D/g, '');
   let m = null;
-  if (digits) m = ms.find(x => x.phone && canonPhone(x.phone) === canonPhone(digits)) || null;
-  if (!m && card) m = ms.find(x => x.memberNo && String(x.memberNo).trim().toUpperCase() === card.toUpperCase()) || null;
+  if (digits) m = c.byPhone.get(canonPhone(digits)) || null;
+  if (!m && card) m = c.byNo.get(card.toUpperCase()) || null;
   const nm = normName(ev.name).toLowerCase();
-  if (!m && nm && nm !== 'unknown' && nm !== 'غير معروف')
-    m = ms.find(x => normName(x.name).toLowerCase() === nm) || null;
+  if (!m && nm && nm !== 'unknown' && nm !== 'غير معروف') m = c.byName.get(nm) || null;
   return m;
 }
 /* تسجيل الحضور التلقائي للأحداث الجديدة (مرة واحدة لكل حدث) */
@@ -1567,18 +1744,35 @@ function processGateEvents(list){
   }
   return added;
 }
-/* الاستطلاع: أحداث + حالة الأجهزة (كل 5 ثوانٍ، و60 ثانية عند غياب الجسر) */
+/* الاستطلاع: نجيب الحالة الصغيرة أولًا (أقل من 1 كيلوبايت)، وملف الأحداث (كبير) فقط لما يتغير */
 async function gatePoll(){
   if (!USER || isMember()) return;
-  const res = await Promise.all([gateFetch('gate-events.json'), gateFetch('gate-status.json')]);
-  const evFile = res[0];
-  GATE.status = res[1];
-  GATE.online = !!evFile;
-  if (evFile && Array.isArray(evFile.events)){
-    GATE.events = evFile.events;
-    processGateEvents(evFile.events);
+  const st = await gateFetch('gate-status.json');
+  GATE.status = st;
+  if (!st){
+    GATE.online = false;
+    if (PAGE === 'gates') renderGatesLive(false);
+    return;
   }
-  if (PAGE === 'gates') renderGatesLive();
+  const rev = (st.eventsRev !== undefined) ? String(st.eventsRev || '') : null;
+  const unchanged = GATE.eventsLoaded && rev !== null && rev === GATE.eventsRev;
+  let eventsChanged = false;
+  if (unchanged){
+    GATE.online = true;
+  } else {
+    const evFile = await gateFetch('gate-events.json');
+    if (evFile && Array.isArray(evFile.events)){
+      GATE.events = evFile.events;
+      GATE.eventsRev = (rev !== null) ? rev : String(evFile.updated || '');
+      GATE.eventsLoaded = true;
+      GATE.online = true;
+      eventsChanged = true;
+      processGateEvents(evFile.events);
+    } else {
+      GATE.online = false;
+    }
+  }
+  if (PAGE === 'gates') renderGatesLive(eventsChanged);
 }
 function gateStartPolling(){
   if (GATE.timer) return;
@@ -1602,9 +1796,11 @@ function gateStartPolling(){
   tick();
 }
 /* تحديث جزئي للشاشة بدون إعادة رسم (حتى لا يضيع نص الإعدادات) */
-function renderGatesLive(){
-  const body = $('#gateEventsBody');
-  if (body) body.innerHTML = gateEventsRows();
+function renderGatesLive(refreshEvents){
+  if (refreshEvents !== false){
+    const body = $('#gateEventsBody');
+    if (body) body.innerHTML = gateEventsRows();
+  }
   const line = $('#gateStatusLine');
   if (line) line.innerHTML = gateStatusLine();
 }
@@ -1789,6 +1985,8 @@ AFTER.gates = function(){
 PAGES.payments = function(){
   const m = UI.payMonth === 'all' ? null : UI.payMonth;
   const txs = monthTx(m).filter(t => txPaid(t) > 0 || Number(t.remaining) > 0);
+  const payLimit = pageLimit('payLimit');
+  const shownTx = txs.length > payLimit ? txs.slice(0, payLimit) : txs;
   const mt = methodTotals(monthTx(m));
   const due = sum(monthTx(m), t => Number(t.remaining)||0);
   const manual = DB.payments.filter(p => !m || periodOf(p) === String(m))
@@ -1821,7 +2019,7 @@ PAGES.payments = function(){
           <th class="num">الإجمالي</th><th class="num">كاش</th><th class="num">فيزا</th>
           <th class="num">انستا</th><th class="num">فودافون</th><th class="num">المدفوع</th><th class="num">المتبقي</th></tr></thead>
         <tbody>
-        ${txs.length ? txs.map(t => `<tr>
+        ${shownTx.length ? shownTx.map(t => `<tr>
           <td class="nowrap">${fmtDate(t.date)}</td>
           <td><b>${esc(t.name)}</b><div class="small mut">${esc(t.phone||'')}</div></td>
           <td>${esc(t.duration||'—')}</td>
@@ -1846,6 +2044,7 @@ PAGES.payments = function(){
         </tr></tfoot>
       </table>
     </div>
+    ${txs.length > shownTx.length ? `<div class="more-wrap"><button class="btn" id="btnMorePay">▼ عرض المزيد (${fmt(txs.length - shownTx.length)} متبقي من ${fmt(txs.length)})</button></div>` : ''}
   </div>
 
   <div class="panel">
@@ -1868,7 +2067,8 @@ PAGES.payments = function(){
 };
 
 AFTER.payments = function(){
-  const m = $('#payMonth'); if (m) m.addEventListener('change', e => { UI.payMonth = e.target.value; render(); });
+  const m = $('#payMonth'); if (m) m.addEventListener('change', e => { UI.payMonth = e.target.value; UI.payLimit = ROW_PAGE; render(); });
+  const more = $('#btnMorePay'); if (more) more.addEventListener('click', () => { UI.payLimit = pageLimit('payLimit') + ROW_PAGE; render(); });
   const a = $('#btnAddPay'); if (a) a.addEventListener('click', openPayForm);
   $$('[data-del-pay]').forEach(b => b.addEventListener('click', () => {
     if (!confirm('حذف الدفعة؟')) return;
@@ -1935,6 +2135,8 @@ PAGES.expenses = function(){
   const list = monthEx(UI.exMonth === 'all' ? null : UI.exMonth);
   const q = (UI.exQuery||'').trim();
   const filtered = q ? list.filter(e => matchQuery(q, [e.desc, e.date, e.month ? ('M' + e.month + '/' + e.year) : ''])) : list;
+  const exLimit = pageLimit('exLimit');
+  const shownEx = filtered.length > exLimit ? filtered.slice(0, exLimit) : filtered;
   const canAdd = can('expenses','add'), canEd = can('expenses','edit'), canDel = can('expenses','delete');
   const t = k => sum(filtered, e => Number(e[k])||0);
 
@@ -1967,7 +2169,7 @@ PAGES.expenses = function(){
           <th class="num">سلف</th><th class="num">رواتب</th><th class="num">من المتبقيات</th>
           <th class="num">الإجمالي</th><th>الشهر</th><th></th></tr></thead>
         <tbody>
-        ${filtered.length ? filtered.map((e,i) => `<tr>
+        ${shownEx.length ? shownEx.map((e,i) => `<tr>
           <td class="num mut">${i+1}</td>
           <td><b>${esc(e.desc)}</b></td>
           <td class="num">${e.cash?fmt(e.cash):'—'}</td>
@@ -1995,13 +2197,23 @@ PAGES.expenses = function(){
         </tr></tfoot>
       </table>
     </div>
+    ${filtered.length > shownEx.length ? `<div class="more-wrap"><button class="btn" id="btnMoreEx">▼ عرض المزيد (${fmt(filtered.length - shownEx.length)} متبقي من ${fmt(filtered.length)})</button></div>` : ''}
   </div>`;
 };
 
 AFTER.expenses = function(){
   const s = $('#exSearch');
-  if (s) s.addEventListener('input', e => { UI.exQuery = e.target.value; const p=e.target.selectionStart; render(); const n=$('#exSearch'); if(n){n.focus();n.setSelectionRange(p,p);} });
-  const m = $('#exMonth'); if (m) m.addEventListener('change', e => { UI.exMonth = e.target.value; render(); });
+  if (s){
+    let tm = null;
+    s.addEventListener('input', e => {
+      UI.exQuery = e.target.value; UI.exLimit = ROW_PAGE;
+      const p = e.target.selectionStart;
+      if (tm) clearTimeout(tm);
+      tm = setTimeout(() => { tm = null; render(); const n = $('#exSearch'); if (n){ n.focus(); n.setSelectionRange(p,p); } }, 150);
+    });
+  }
+  const m = $('#exMonth'); if (m) m.addEventListener('change', e => { UI.exMonth = e.target.value; UI.exLimit = ROW_PAGE; render(); });
+  const more = $('#btnMoreEx'); if (more) more.addEventListener('click', () => { UI.exLimit = pageLimit('exLimit') + ROW_PAGE; render(); });
   const a = $('#btnAddEx'); if (a) a.addEventListener('click', () => openExForm(null));
   $$('[data-edit-ex]').forEach(b => b.addEventListener('click', () => openExForm(Number(b.dataset.editEx))));
   $$('[data-del-ex]').forEach(b => b.addEventListener('click', () => {
@@ -2461,6 +2673,132 @@ function openUserForm(id){
 }
 
 /* =========================================================
+   باركود QR لفتح التطبيق على الموبايل
+========================================================= */
+const PUBLIC_APP_URL = 'https://ahmedkimo20262026-cpu.github.io/oxygen-gym-app/';
+
+function appOpenUrl(){
+  const custom = String((DB && DB.settings && DB.settings.appUrl) || '').trim();
+  if (custom) return custom;
+  const h = location.hostname;
+  if (/\.github\.io$/i.test(h) || (location.protocol === 'https:' && h)){
+    return location.origin + location.pathname.replace(/index\.html?$/i, '');
+  }
+  return PUBLIC_APP_URL;
+}
+
+/* توليد باركود QR كـ SVG — forImage=true لإصدار بأبعاد ثابتة للتحميل/الطباعة */
+function qrSvgMarkup(text, px, forImage){
+  if (typeof qrcode !== 'function') return '';
+  try{
+    const qr = qrcode(0, 'M');
+    qr.addData(String(text || ''));
+    qr.make();
+    if (forImage) return qr.createSvgTag({ cellSize: 16, margin: 2, scalable: false });
+    let svg = qr.createSvgTag({ cellSize: 8, margin: 4, scalable: true });
+    const size = Number(px) || 240;
+    return svg.replace('<svg ', '<svg style="display:block;width:' + size + 'px;height:' + size + 'px;max-width:100%" ');
+  }catch(e){ console.warn('qr', e); return ''; }
+}
+function qrBoxHtml(url, px){
+  const svg = qrSvgMarkup(url, px, false);
+  return svg ? '<div class="qr-box">' + svg + '</div>'
+             : '<div class="notice warn">تعذّر توليد الباركود — تأكد من تحميل الصفحة كاملة.</div>';
+}
+
+/* نافذة عرض الباركود (من شاشة الدخول أو أي مكان) */
+function openAppQrModal(){
+  const url = appOpenUrl();
+  openModal('📱 باركود فتح التطبيق على الموبايل',
+    '<div class="qr-modal">' +
+      '<div class="notice">📷 افتح كاميرا الموبايل ووجّهها نحو الباركود — سيظهر رابط التطبيق، اضغط عليه ليفتح مباشرة.</div>' +
+      qrBoxHtml(url, 250) +
+      '<div class="qr-url" dir="ltr">' + esc(url) + '</div>' +
+    '</div>',
+    '<button class="btn" onclick="closeModal()">إغلاق</button>' +
+    '<button class="btn btn-accent" id="btnModalPrintQr">🖨️ طباعة الباركود</button>');
+  const p = $('#btnModalPrintQr');
+  if (p) p.addEventListener('click', () => printAppQr(appOpenUrl()));
+}
+
+/* فتح نافذة طباعة بملصق جاهز (اسم الجيم + الباركود + تعليمات المسح) */
+function printAppQr(url){
+  const svg = qrSvgMarkup(url, 0, true);
+  if (!svg){ toast('تعذّر توليد الباركود', 'err'); return; }
+  const gym = (DB.settings && DB.settings.gymName) || 'الجيم';
+  const w = window.open('', '_blank');
+  if (!w){ toast('المتصفح منع فتح نافذة الطباعة — استخدم زر تحميل PNG', 'warn'); return; }
+  const doc =
+    '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">' +
+    '<title>باركود فتح التطبيق - ' + esc(gym) + '</title><style>' +
+    '*{box-sizing:border-box}body{margin:0;font-family:Tahoma,Arial,sans-serif;background:#fff;color:#111;' +
+    'display:flex;align-items:center;justify-content:center;min-height:100vh;padding:28px}' +
+    '.poster{width:640px;text-align:center;border:3px solid #111;border-radius:26px;padding:34px 30px 30px}' +
+    '.poster h1{margin:0 0 6px;font-size:34px}.poster .sub{font-size:18px;color:#444;margin:0 0 18px}' +
+    '.qr{display:flex;justify-content:center;margin:10px 0 12px}.qr svg{width:360px;height:360px;max-width:100%;height:auto}' +
+    '.cta{font-size:27px;font-weight:800;margin:4px 0 8px}.hint{font-size:16px;color:#333;margin:0 0 14px}' +
+    '.url{direction:ltr;font-family:Consolas,monospace;font-size:13px;color:#555;word-break:break-all;margin-top:10px}' +
+    '@media print{body{min-height:auto;padding:0}}' +
+    '</style></head><body><div class="poster">' +
+    '<h1>' + esc(gym) + '</h1><p class="sub">نظام إدارة الجيم</p>' +
+    '<div class="qr">' + svg + '</div>' +
+    '<div class="cta">امسح الكود لفتح التطبيق</div>' +
+    '<p class="hint">وجّه كاميرا الموبايل نحو الباركود ثم اضغط على الرابط الظاهر</p>' +
+    '<div class="url">' + esc(url) + '</div>' +
+    '</div></body></html>';
+  w.document.open();
+  w.document.write(doc);
+  w.document.close();
+  setTimeout(() => { try{ w.focus(); w.print(); }catch(e){} }, 500);
+}
+
+/* تحميل الباركود كصورة PNG عالية الجودة */
+function downloadAppQrPng(url){
+  const svg = qrSvgMarkup(url, 0, true);
+  if (!svg){ toast('تعذّر توليد الباركود', 'err'); return; }
+  const svgUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+  const img = new Image();
+  img.onload = () => {
+    try{
+      const size = 1024;
+      const c = document.createElement('canvas');
+      c.width = size; c.height = size;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, size, size);
+      ctx.drawImage(img, 0, 0, size, size);
+      URL.revokeObjectURL(svgUrl);
+      c.toBlob(b => {
+        if (!b){ toast('تعذّر إنشاء الصورة', 'err'); return; }
+        const href = URL.createObjectURL(b);
+        const a = document.createElement('a');
+        a.href = href; a.download = 'gym-app-qr.png';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(href), 3000);
+        toast('تم تحميل صورة الباركود');
+      }, 'image/png');
+    }catch(e){ URL.revokeObjectURL(svgUrl); toast('تعذّر إنشاء الصورة', 'err'); }
+  };
+  img.onerror = () => { URL.revokeObjectURL(svgUrl); toast('تعذّر إنشاء الصورة', 'err'); };
+  img.src = svgUrl;
+}
+
+function copyQrLink(text){
+  const fallback = () => {
+    try{
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      toast(ok ? 'تم نسخ الرابط' : 'تعذّر نسخ الرابط', ok ? 'ok' : 'err');
+    }catch(e){ toast('تعذّر نسخ الرابط', 'err'); }
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(() => toast('تم نسخ الرابط'), fallback);
+  } else fallback();
+}
+
+/* =========================================================
    الإعدادات
 ========================================================= */
 PAGES.settings = function(){
@@ -2508,6 +2846,24 @@ PAGES.settings = function(){
     </div>
   </div>
 
+  <div class="panel">
+    <div class="panel-head"><h3>📱 باركود فتح التطبيق على الموبايل (QR)</h3></div>
+    <div class="panel-body qr-panel">
+      <div class="qr-view" id="settingsQrBox">${qrBoxHtml(appOpenUrl(), 230)}</div>
+      <div class="qr-side">
+        <div class="notice">📷 امسح الباركود بكاميرا الموبايل ليفتح التطبيق مباشرة — اطبعه وعلّقه عند الاستقبال أو على كروت الأعضاء.</div>
+        <label class="field"><span>رابط التطبيق داخل الباركود</span>
+          <input id="settingsQrUrl" dir="ltr" value="${esc(appOpenUrl())}" placeholder="${PUBLIC_APP_URL}"></label>
+        <div class="qr-actions">
+          <button type="button" class="btn btn-accent" id="btnSettingsPrintQr">🖨️ طباعة الباركود</button>
+          <button type="button" class="btn" id="btnSettingsDownloadQr">⬇️ تحميل PNG</button>
+          <button type="button" class="btn" id="btnSettingsCopyQr">📋 نسخ الرابط</button>
+        </div>
+        <div class="small mut">لو التطبيق شغال محليًا على اللاب، الباركود يستخدم رابط النسخة المنشورة تلقائيًا. عدّل الرابط لو عندك رابط آخر.</div>
+      </div>
+    </div>
+  </div>
+
   <div id="cloudPanelHost">${cloudPanelHtml()}</div>
 
   <div class="panel">
@@ -2523,6 +2879,21 @@ PAGES.settings = function(){
 
 AFTER.settings = function(){
   if (typeof wireCloudPanel === 'function') wireCloudPanel();
+
+  const qrUrlField = $('#settingsQrUrl');
+  const qrBoxHost = $('#settingsQrBox');
+  const qrUrlNow = () => ((qrUrlField && qrUrlField.value.trim()) || appOpenUrl());
+  if (qrUrlField) qrUrlField.addEventListener('change', () => {
+    DB.settings.appUrl = qrUrlField.value.trim();
+    saveDB();
+    if (qrBoxHost) qrBoxHost.innerHTML = qrBoxHtml(qrUrlNow(), 230);
+  });
+  const bPrintQr = $('#btnSettingsPrintQr');
+  if (bPrintQr) bPrintQr.addEventListener('click', () => printAppQr(qrUrlNow()));
+  const bDownQr = $('#btnSettingsDownloadQr');
+  if (bDownQr) bDownQr.addEventListener('click', () => downloadAppQrPng(qrUrlNow()));
+  const bCopyQr = $('#btnSettingsCopyQr');
+  if (bCopyQr) bCopyQr.addEventListener('click', () => copyQrLink(qrUrlNow()));
 
   $('#saveSettings').addEventListener('click', () => {
     const f = $('#settingsForm');
@@ -2608,31 +2979,96 @@ function csvCell(v){
 }
 function toCsv(rows){ return rows.map(r => r.map(csvCell).join(',')).join('\r\n'); }
 
-function exportMembersCsv(){
-  const rows = [['الاسم','التليفون','رقم العضوية','الأقسام','عدد الاشتراكات','الإجمالي','المدفوع','المتبقي','أول اشتراك','آخر اشتراك','تاريخ الانتهاء','الحالة']];
-  buildMembers().forEach(m => rows.push([m.name, m.phone, m.memberNo, m.types.join(' | '), m.txCount,
-    m.total, m.paid, m.due, m.joinDate, m.lastDate, m.endDate, STATUS_META[m.status].label]));
-  download('members-' + todayISO() + '.csv', toCsv(rows), 'text/csv');
-  toast('تم تصدير الأعضاء');
+function exportMembersExcel(){
+  try {
+    if (!window.XLSX) { toast('مكتبة Excel غير متوفرة', 'err'); return; }
+    const data = buildMembers().map(m => ({
+      'الاسم': m.name,
+      'التليفون': m.phone,
+      'رقم العضوية': m.memberNo,
+      'الأقسام': m.types.join(' | '),
+      'عدد الاشتراكات': m.txCount,
+      'الإجمالي': m.total,
+      'المدفوع': m.paid,
+      'المتبقي': m.due,
+      'أول اشتراك': m.joinDate,
+      'آخر اشتراك': m.lastDate,
+      'تاريخ الانتهاء': m.endDate,
+      'الحالة': STATUS_META[m.status].label
+    }));
+    const ws = XLSX.utils.json_to_sheet(data);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "الأعضاء");
+    XLSX.writeFile(wb, 'members-' + todayISO() + '.xlsx');
+    toast('تم تصدير الأعضاء Excel بنجاح');
+  } catch(e){ console.error(e); toast('خطأ في التصدير', 'err'); }
 }
-function exportTxCsv(){
-  const rows = [['التاريخ','الاسم','التليفون','الباقة','النوع','الخصم','المبلغ','كاش','فيزا','انستا باي','فودافون كاش','المتبقي','الانتهاء','الشهر','حساب البيع','الكوتش','ملاحظات']];
-  monthTx(UI.txMonth === 'all' ? null : UI.txMonth).forEach(t => rows.push([
-    t.date, t.name, t.phone, t.duration, t.type, t.discount, t.amount, t.cash, t.visa, t.instapay,
-    t.vodafone, t.remaining, txEnd(t), periodLabel(periodOf(t)), t.accountSales, t.doneCoach, t.note]));
-  download('subscriptions-' + todayISO() + '.csv', toCsv(rows), 'text/csv');
-  toast('تم تصدير الاشتراكات');
+
+function exportTxExcel(){
+  try {
+    if (!window.XLSX) { toast('مكتبة Excel غير متوفرة', 'err'); return; }
+    const data = monthTx(UI.txMonth === 'all' ? null : UI.txMonth).map(t => ({
+      'التاريخ': t.date,
+      'الاسم': t.name,
+      'التليفون': t.phone,
+      'الباقة': t.duration,
+      'النوع': t.type,
+      'الخصم': t.discount,
+      'المبلغ': t.amount,
+      'كاش': t.cash,
+      'فيزا': t.visa,
+      'انستا باي': t.instapay,
+      'فودافون كاش': t.vodafone,
+      'المتبقي': t.remaining,
+      'الانتهاء': txEnd(t),
+      'الشهر': periodLabel(periodOf(t)),
+      'حساب البيع': t.accountSales,
+      'الكوتش': t.doneCoach,
+      'ملاحظات': t.note
+    }));
+    const ws = XLSX.utils.json_to_sheet(data);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "الاشتراكات");
+    XLSX.writeFile(wb, 'subscriptions-' + todayISO() + '.xlsx');
+    toast('تم تصدير الاشتراكات Excel بنجاح');
+  } catch(e){ console.error(e); toast('خطأ في التصدير', 'err'); }
 }
-function exportReportCsv(){
-  const rows = [['الشهر','عمليات','المبيعات','كاش','فيزا','انستا باي','فودافون كاش','المتبقي','المصروفات','صافي الربح']];
-  dataPeriods().forEach(m => {
-    const t = monthTx(m), e = monthEx(m);
-    const s = salesTotal(t), x = expensesTotal(e);
-    rows.push([periodLabel(m), t.length, s, sum(t,x=>x.cash), sum(t,x=>x.visa), sum(t,x=>x.instapay),
-      sum(t,x=>x.vodafone), sum(t,x=>x.remaining), x, s-x]);
-  });
-  download('report-' + todayISO() + '.csv', toCsv(rows), 'text/csv');
-  toast('تم تصدير التقرير');
+
+function printReceipt(tx){
+  const w = window.open('', '_blank', 'width=400,height=600');
+  if (!w) { toast('تم حظر النافذة المنبثقة', 'err'); return; }
+  w.document.write(`
+    <html dir="rtl" lang="ar">
+    <head>
+      <meta charset="utf-8">
+      <title>إيصال استلام - ${esc(DB.settings.gymName || 'GYM')}</title>
+      <style>
+        body { font-family: Tahoma, Arial, sans-serif; padding: 20px; color: #111; max-width: 320px; margin: auto; }
+        .head { text-align: center; border-bottom: 2px dashed #333; padding-bottom: 10px; margin-bottom: 15px; }
+        .row { display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 14px; }
+        .total { border-top: 1px solid #333; margin-top: 10px; padding-top: 10px; font-weight: bold; font-size: 16px; }
+        .footer { text-align: center; margin-top: 25px; font-size: 12px; color: #666; }
+      </style>
+    </head>
+    <body>
+      <div class="head">
+        <h2>${esc(DB.settings.gymName || 'نظام الجيم')}</h2>
+        <div>إيصال سداد اشتراك</div>
+      </div>
+      <div class="row"><span>التاريخ:</span> <b>${esc(tx.date)}</b></div>
+      <div class="row"><span>العضو:</span> <b>${esc(tx.name)}</b></div>
+      <div class="row"><span>الباقة:</span> <b>${esc(tx.duration)}</b></div>
+      <div class="row"><span>النوع:</span> <b>${esc(tx.type)}</b></div>
+      <div class="row"><span>إجمالي المبلغ:</span> <b>${fmt(tx.amount)}</b></div>
+      <div class="row"><span>المدفوع:</span> <b>${fmt(txPaid(tx))}</b></div>
+      <div class="row"><span>المتبقي:</span> <b>${fmt(tx.remaining)}</b></div>
+      <div class="total row"><span>المجموع الصافي:</span> <span>${fmt(txPaid(tx))} ${DB.settings.currency}</span></div>
+      <div class="footer">شكراً لانضمامك إلينا!<br>نتمنى لك تمريناً موفقاً 🏋️</div>
+      <script>window.print(); setTimeout(() => window.close(), 1000);<\/script>
+    </body>
+    </html>
+  `);
+  w.document.close();
 }
 
 const CSV_HEADERS = {
@@ -2863,13 +3299,16 @@ function mailLink(to, subject, body){
 }
 
 PAGES.notifications = function(){
-  const soon = buildMembers().filter(m => m.status === 'soon')
+  const members = buildMembers();
+  const soon = members.filter(m => m.status === 'soon')
     .sort((a,b) => (a.endDate||'').localeCompare(b.endDate||''));
-  const expired = buildMembers().filter(m => m.status === 'expired');
+  const expired = members.filter(m => m.status === 'expired');
+  const today = todayISO().substring(5); // "MM-DD"
+  const birthdays = members.filter(m => m.birthDate && m.birthDate.substring(5) === today);
   const list = allNotifs().slice().sort((a,b) => String(b.at).localeCompare(String(a.at)));
 
   const targetOpts = ['<option value="all">📢 كل الأعضاء</option>'].concat(
-    buildMembers().filter(m => m.phone).slice(0, 400).map(m =>
+    members.filter(m => m.phone).slice(0, 400).map(m =>
       '<option value="' + esc(m.phone) + '">' + esc(m.name) + ' — ' + esc(m.phone) + '</option>')).join('');
 
   return `
@@ -2897,8 +3336,22 @@ PAGES.notifications = function(){
     </div>
 
     <div class="panel">
-      <div class="panel-head"><h3>⏳ تنبيهات تلقائية جاهزة</h3></div>
-      <div class="panel-body" style="padding:0;max-height:420px;overflow:auto">
+      <div class="panel-head"><h3>🎂 أعياد ميلاد اليوم (${fmt(birthdays.length)})</h3></div>
+      <div class="panel-body" style="padding:0;max-height:200px;overflow:auto">
+        ${birthdays.length ? birthdays.map(m => `
+          <div class="list-row">
+            <div class="avatar" style="width:34px;height:34px;background:#ec4899;font-size:14px">🎂</div>
+            <div class="lr-main">
+              <div class="lr-title">${esc(m.name)}</div>
+              <div class="lr-sub">${esc(m.phone||'بدون تليفون')} · كل سنة وأنت طيب! 🎉</div>
+            </div>
+            <a class="btn btn-sm btn-wa" target="_blank" rel="noopener" href="${waLink(m.phone,
+              'كل سنة وأنت طيب يا ' + m.name + '! 🎉 بمناسبة عيد ميلادك، إدارة ' + DB.settings.gymName + ' بتهنيك ونتمنى لك يوم سعيد وتمرين قوي! 💪') || '#'}">💬 تهنئة</a>
+          </div>`).join('')
+          : '<div class="empty" style="padding:20px"><div class="e-ico">🎈</div>لا توجد أعياد ميلاد اليوم</div>'}
+      </div>
+      <div class="panel-head" style="border-top:1px solid var(--border)"><h3>⏳ تنبيهات تجديد جاهزة</h3></div>
+      <div class="panel-body" style="padding:0;max-height:220px;overflow:auto">
         ${soon.length ? soon.map(m => `
           <div class="list-row">
             <div class="avatar" style="width:34px;height:34px;font-size:14px">${esc((m.name||'?').charAt(0))}</div>
@@ -2912,7 +3365,6 @@ PAGES.notifications = function(){
               'عزيزنا ' + m.name + '، اشتراكك في ' + DB.settings.gymName + ' ينتهي بتاريخ ' + fmtDate(m.endDate) + ' — نرجو التجديد.') || '#'}">💬</a>
           </div>`).join('')
           : '<div class="empty"><div class="e-ico">🎉</div>لا توجد اشتراكات قاربة على الانتهاء</div>'}
-        ${expired.length ? '<div class="list-row" style="background:rgba(239,68,68,.08)"><div class="lr-main"><div class="lr-title">👥 ' + fmt(expired.length) + ' عضو منتهي الاشتراك</div><div class="lr-sub">يمكنك إرسال تنبيه تجديد لهم من القائمة أعلاه</div></div></div>' : ''}
       </div>
     </div>
   </div>
@@ -3360,44 +3812,65 @@ function openScanner(onResult){
   };
   $('#btnManualGo').addEventListener('click', () => done($('#manualCode').value));
 
-  if (typeof Html5Qrcode === 'undefined'){
-    msg.textContent = 'مكتبة المسح غير متاحة — استخدم الإدخال اليدوي.';
-    return;
-  }
-  let scanner = null;
-  let stopped = false;
-  let timer = null;
-  const stop = () => {
-    if (stopped) return;
-    stopped = true;
-    if (timer) clearTimeout(timer);
-    try{ if (scanner) scanner.stop().then(() => scanner.clear()).catch(() => {}); }catch(e){}
+  /* مكتبة المسح (366 كيلوبايت) لا تُحمَّل إلا عند فتح الماسح أول مرة — أسرع للتطبيق */
+  const startCam = () => {
+    if (!document.getElementById('reader')) return;   /* اتقفل المودال قبل تحميل المكتبة */
+    let scanner = null;
+    let stopped = false;
+    let timer = null;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      try{ if (scanner) scanner.stop().then(() => scanner.clear()).catch(() => {}); }catch(e){}
+    };
+    modalCleanup = stop;
+    scanner = new Html5Qrcode('reader');
+    const cfg = { fps: 10, qrbox: { width: 240, height: 160 }, aspectRatio: 1.5 };
+    timer = setTimeout(() => {
+      if (stopped) return;
+      if (!document.querySelector('#reader video')){
+        msg.innerHTML = 'لم يتم تشغيل الكاميرا (تأكد من منح الإذن أو من وجود كاميرا). ' +
+          'يمكنك استخدام <b>الإدخال اليدوي</b> بالأعلى — البحث يعمل برقم العضوية أو التليفون.';
+      }
+    }, 7000);
+    scanner.start({ facingMode: 'environment' }, cfg,
+      decoded => { stop(); closeModal(); onResult(decoded); },
+      () => {}
+    ).then(() => { if (!stopped) msg.textContent = 'الكاميرا تعمل — وجّهها للباركود.'; })
+     .catch(err => {
+       if (stopped) return;
+       msg.innerHTML = 'تعذّر تشغيل الكاميرا على هذا الجهاز (' + esc(String(err && err.message || err)) +
+         '). استخدم الإدخال اليدوي بالأعلى.';
+     });
   };
-  modalCleanup = stop;
-  scanner = new Html5Qrcode('reader');
-  const cfg = { fps: 10, qrbox: { width: 240, height: 160 }, aspectRatio: 1.5 };
-  timer = setTimeout(() => {
-    if (stopped) return;
-    if (!document.querySelector('#reader video')){
-      msg.innerHTML = 'لم يتم تشغيل الكاميرا (تأكد من منح الإذن أو من وجود كاميرا). ' +
-        'يمكنك استخدام <b>الإدخال اليدوي</b> بالأعلى — البحث يعمل برقم العضوية أو التليفون.';
-    }
-  }, 7000);
-  scanner.start({ facingMode: 'environment' }, cfg,
-    decoded => { stop(); closeModal(); onResult(decoded); },
-    () => {}
-  ).then(() => { if (!stopped) msg.textContent = 'الكاميرا تعمل — وجّهها للباركود.'; })
-   .catch(err => {
-     if (stopped) return;
-     msg.innerHTML = 'تعذّر تشغيل الكاميرا على هذا الجهاز (' + esc(String(err && err.message || err)) +
-       '). استخدم الإدخال اليدوي بالأعلى.';
-   });
+  if (typeof Html5Qrcode !== 'undefined'){ startCam(); return; }
+  msg.textContent = 'جارٍ تجهيز الكاميرا...';
+  loadScannerLib().then(startCam).catch(() => {
+    msg.textContent = 'تعذّر تحميل مكتبة المسح — استخدم الإدخال اليدوي بالأعلى.';
+  });
+}
+/* ---------------------------------------------------------
+   مكتبة المسح
+--------------------------------------------------------- */
+let _scanLibP = null;
+function loadScannerLib(){
+  if (typeof Html5Qrcode !== 'undefined') return Promise.resolve();
+  if (_scanLibP) return _scanLibP;
+  _scanLibP = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'html5-qrcode.min.js';
+    s.onload = () => { if (typeof Html5Qrcode !== 'undefined') resolve(); else { _scanLibP = null; reject(new Error('lib')); } };
+    s.onerror = () => { _scanLibP = null; reject(new Error('load')); };
+    document.head.appendChild(s);
+  });
+  return _scanLibP;
 }
 
 function handleScanResult(code){
   const v = String(code).trim();
   const list = buildMembers();
-  let m = list.find(x => x.memberNo && String(x.memberNo).trim().toUpperCase() === v.toUpperCase());
+  let m = list.find(x => x.memberNo && sameCode(x.memberNo, v));
   if (!m) m = list.find(x => canonPhone(x.phone) && canonPhone(x.phone) === canonPhone(v) && canonPhone(v).length >= 3);
   if (!m) m = list.find(x => x.name && normText(x.name) === normText(v));
   if (!m){ const hits = findMembers(v); if (hits.length === 1) m = hits[0]; }
@@ -3444,9 +3917,10 @@ function wireGlobal(){
       if (can('members','view')) go('members');
       return;
     }
-    /* 1) مطابقة تامة لاسم/تليفون/رقم عضوية → فتح العضو مباشرة */
+    /* 1) مطابقة تامة لرقم العضوية أو الاسم/التليفون → فتح العضو مباشرة */
     const hits = findMembers(q);
-    const exact = hits.filter(m => matchExact(q, [m.name, m.phone, m.memberNo]));
+    const codeHits = hits.filter(m => sameCode(q, m.memberNo));
+    const exact = codeHits.length ? codeHits : hits.filter(m => matchExact(q, [m.name, m.phone, m.memberNo]));
     if (exact.length === 1 && can('members','view')){ viewMember(exact[0].key); return; }
     /* 2) نتائج جزئية → قائمة الأعضاء بالفلتر */
     if (hits.length && can('members','view')){ UI.memberQuery = q; go('members'); return; }
@@ -3499,6 +3973,8 @@ function wireGlobal(){
     e.preventDefault();
     doLogin($('#username').value, $('#password').value);
   });
+  const btnBar = $('#btnShowAppQr');
+  if (btnBar) btnBar.addEventListener('click', openAppQrModal);
   $('#demoList').addEventListener('click', e => {
     const r = e.target.closest('.demo-row');
     if (!r) return;

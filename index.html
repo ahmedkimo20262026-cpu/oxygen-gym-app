@@ -53,6 +53,11 @@
         <div class="demo-title">حسابات جاهزة وشغّالة</div>
         <div class="demo-list" id="demoList"></div>
       </div>
+
+      <div class="login-qr-box">
+        <button class="btn btn-ghost btn-block" id="btnShowAppQr" title="باركود QR لفتح التطبيق على الموبايل">📱 عرض باركود فتح التطبيق</button>
+        <p class="mut small">امسح الباركود بكاميرا الموبايل لفتح التطبيق مباشرة</p>
+      </div>
     </div>
   </div>
 </div>
@@ -127,7 +132,9 @@
 </script>
 <script src="config.js"></script>
 <script src="cloud.js"></script>
-<script src="html5-qrcode.min.js"></script>
+<script src="qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="app.js"></script>
 <script>
 /* تسجيل خدمة التخزين العرضي (PWA) — يعمل فقط عبر http/https */

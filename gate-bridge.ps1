@@ -1,4 +1,4 @@
-# ============================================================
+﻿# ============================================================
 #  Hikvision Gate & Camera Bridge
 #  Reads access events + camera snapshots from Hikvision devices
 #  and writes them for the gym app:
@@ -259,12 +259,16 @@ while ($true) {
         }
     }
 
+    # بصمة ملف الأحداث (وقت آخر تعديل) — التطبيق يقارنها فلا ينزّل الأحداث إلا لو اتغيرت
+    $eventsRev = ''
+    if (Test-Path $eventsPath) { try { $eventsRev = [string](Get-Item $eventsPath).LastWriteTimeUtc.Ticks } catch {} }
     $status = [ordered]@{
-        updated  = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss')
-        sim      = [bool]$useSim
-        bridge   = '1.0'
-        devices  = $statusDevs
-        cameras  = $statusCams
+        updated   = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss')
+        sim       = [bool]$useSim
+        bridge    = '1.0'
+        eventsRev = $eventsRev
+        devices   = $statusDevs
+        cameras   = $statusCams
     }
     Write-Utf8 $statusPath (($status | ConvertTo-Json -Depth 6))
 
