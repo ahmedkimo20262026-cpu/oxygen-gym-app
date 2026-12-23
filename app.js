@@ -456,6 +456,26 @@ function consumeSessionForMember(member, source){
   return { ok:true, tracked:true, balance:cur-1 };
 }
 
+/* -- 게이트_accessDecision -- يحدد هل يُسمح للعضو بدخول البوابة */
+function gateAccessDecision(member){
+  if (!member) return { ok:false, reason:'بيانات membre غير كاملة' };
+  // 1. تحقق من حالة الاشتراك
+  const status = member.statusManual || member.status;
+  if (status === 'expired') return { ok:false, reason:'انتهى الاشتراك' };
+  if (status === 'soon') return { ok:false, reason:'قارب على الانتهاء — يجدد الاشتراك' };
+  // 2. التحقق من رصيد الحصص (إذا تم تتبعه)
+  const bal = getMemberSessionBalance(member.key);
+  if (bal !== null && bal <= 0) return { ok:false, reason:'لا يوجد رصيد حصص متبقي' };
+  // 3. التحقق من تاريخ الانتهاء التلقائي
+  const endDate = member.endDate;
+  if (endDate) {
+    const d = daysBetween(todayISO(), endDate);
+    if (d < 0) return { ok:false, reason:'انتهى الاشتراك في ' + fmtDate(endDate) };
+    if (d <= Number(DB.settings.expirySoonDays || 15)) return { ok:false, reason:'قارب على الانتهاء — يتبقى ' + (d+1) + ' يوم' };
+  }
+  return { ok:true, reason:'' };
+}
+
 
 function downloadBlob(filename, blob){
   const a = document.createElement('a');
@@ -976,6 +996,14 @@ PAGES.dashboard = function(){
     '<div class="k-lb">' + lb + '</div><div class="k-vl mono">' + vl + '</div>' +
     (sub ? '<div class="k-sub">' + sub + '</div>' : '') + '</div>';
 
+  // HEADING: expiry warning banner
+  const soonCount = ms.filter(m => m.status === 'soon').length;
+  const warningHTML = soonCount
+    ? '<div class="expiry-warning" style="background:#fffbeb; border:1px solid #f59e0b; border-radius:8px; padding:12px 16px; margin-bottom:16px; direction:rtl; text-align:center">'
+    + '<b style="color:#92400e">⚠️ تنبيه: ' + soonCount + ' Member(s) soon to expire</b>'
+    + '<div class="small mut" style="margin-top:4px; color:#92400e">Auto-WhatsApp reminders will be sent — Review "Dues" list</div>'
+    + '</div>' : '';
+
   const soonList = ms.filter(m => m.status === 'soon')
     .sort((a,b) => (a.endDate||'').localeCompare(b.endDate||'')).slice(0, 7);
 
@@ -1164,6 +1192,7 @@ PAGES.members = function(){
         <button class="btn" id="btnImportCsv">📥 استيراد CSV</button>
         <button class="btn" id="btnExportMembers">📤 تصدير CSV</button>
         <button class="btn btn-accent" id="btnExportMembersExcel">📊 تصدير Excel</button>
+        ${can('notifications','add') ? '<button class="btn" id="btnExportWhitelist">📱 كشف Numbers واتساب</button>' : ''}
       </div>
     </div>
     <div class="tbl-wrap">
@@ -1220,6 +1249,8 @@ AFTER.members = function(){
     }
   });
   $$('#view [data-edit-member-row]').forEach(btn => { if(!btn.onclick) btn.onclick = () => openMemberProfileModal(btn.getAttribute('data-edit-member-row')); });
+  // WhatsApp export list button
+  const whitelistBtn = $('#btnExportWhitelist'); if (whitelistBtn) whitelistBtn.onclick = () => exportAllMembersWhitelist();
 }
 
 /* ---------------------------------------------------------
@@ -2041,6 +2072,16 @@ async function copyDuesMessages(){
   try { await navigator.clipboard.writeText(text); toast('تم نسخ '+rows.length+' رسالة'); }
   catch(e){ prompt('انسخ الرسائل:', text.slice(0,2000)); }
 }
+
+/* --إرسال واتساب جماعي إلى كل الأعضاء (أو المختارة)-- */
+function sendBatchWhatsApp(){
+  const rows = buildMembers().filter(m => m.phone);
+  if (!rows.length){ toast('لا توجد أرقام مسجلة', 'err'); return; }
+  const text = rows.map(m => (m.name||'') + ' ('+(m.phone||'')+'):\n' + buildReminderMsg(m)).join('\n\n----------------\n\n');
+  try { navigator.clipboard.writeText(text); toast('تم نسخ ' + rows.length + ' رسالة للوحة المقص'); }
+  catch(e){ prompt('انسخ الرسائل:', text.slice(0,3000)); }
+  toast('تم نسخ ' + rows.length + ' رسالة — يمكنك الآن لصقها في واتساب', 'ok');
+}
 function buildReminderMsg(m){
   const tmpl = (DB.settings && DB.settings.whatsappTemplate) || 'مرحباً {name}، نود تذكيرك بخصوص اشتراكك في {gym}.';
   const status = m.status==='expired' ? 'منتهي' : (m.status==='soon' ? 'قارب على الانتهاء' : (Number(m.due)>0 ? 'عليه متبقي' : 'نشط'));
@@ -2051,6 +2092,18 @@ function buildReminderMsg(m){
     .replaceAll('{end}', m.endDate?fmtDate(m.endDate):'-')
     .replaceAll('{due}', String(m.due||0))
     .replaceAll('{currency}', (DB.settings&&DB.settings.currency)||'');
+}
+
+/* --صدر قائمة كل الأعضاء لأغراض واتساب الجماعية-- */
+function exportAllMembersWhitelist(){
+  if (!Array.isArray(DB.members)) DB.members = [];
+  const list = DB.members.filter(m => m && m.phone);
+  if (!list.length){ toast('لا توجد أرقام تليفونات مسجلة للأعضاء', 'err'); return; }
+  const lines = list.map(m => normPhone(m.phone) || '').filter(p => p).join('\n');
+  const blob = new Blob(['\uFEFF' + lines], {type:'text/plain;charset=utf-8;'});
+  downloadBlob('whatsapp-contacts-' + todayISO() + '.txt', blob);
+  toast('تم تصدير ' + list.length + ' رقم للواتساب', 'ok');
+  logAudit('export','whatsapp-contacts','','صدرت قائمة contact ل'+list.length+' عضو');
 }
 
 /* =========================================================
