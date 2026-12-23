@@ -10,14 +10,17 @@ const MODULES = [
   { id:'dashboard',    label:'لوحة التحكم',          ico:'📊', group:'عام'   },
   { id:'notifications',label:'الإشعارات والتنبيهات', ico:'📣', group:'عام'   },
   { id:'members',      label:'الأعضاء',              ico:'👥', group:'الإدارة' },
+  { id:'plans',        label:'الباقات والخطط',       ico:'📦', group:'الإدارة' },
   { id:'subscriptions',label:'الاشتراكات',           ico:'🎫', group:'الإدارة' },
   { id:'attendance',   label:'الحضور',               ico:'✅', group:'الإدارة' },
   { id:'gates',        label:'البوابة والكاميرات',   ico:'🚧', group:'الإدارة' },
   { id:'coaches',      label:'المدربون والأقسام',    ico:'🏋️', group:'الإدارة' },
+  { id:'dues',         label:'المستحقات والتحصيل',   ico:'💰', group:'المالي' },
   { id:'payments',     label:'المدفوعات',            ico:'💳', group:'المالي' },
   { id:'expenses',     label:'المصروفات',            ico:'🧾', group:'المالي' },
   { id:'reports',      label:'التقارير',             ico:'📈', group:'المالي' },
   { id:'users',        label:'المستخدمون والصلاحيات',ico:'🔐', group:'النظام' },
+  { id:'audit',        label:'سجل التدقيق',          ico:'📝', group:'النظام' },
   { id:'settings',     label:'الإعدادات',            ico:'⚙️', group:'النظام' }
 ];
 
@@ -35,23 +38,24 @@ const MEMBER_MODULE_IDS = MEMBER_MODULES.map(m => m.id);
 
 const DEFAULT_ROLES = {
   admin: { label:'مدير النظام', locked:true, perms:null },
-  manager: { label:'مدير عام / محاسب', locked:false, perms:{
-    dashboard:'vaed', notifications:'vaed', members:'vaed', subscriptions:'vaed', payments:'vaed',
+  manager: { label:'مدير عام / مشرف', locked:false, perms:{
+    dashboard:'vaed', notifications:'vaed', members:'vaed', plans:'vaed', subscriptions:'vaed', dues:'vaed', payments:'vaed',
     attendance:'vae', gates:'vaed', expenses:'vaed', coaches:'vae', reports:'vaed',
-    users:'v', settings:'vaed' }},
-  cashier: { label:'أمين الصندوق', locked:false, perms:{
-    dashboard:'v', notifications:'vae', members:'vae', subscriptions:'vae', payments:'vae', attendance:'va',
-    gates:'v', expenses:'va', coaches:'v', reports:'v', users:'', settings:'' }},
+    users:'v', audit:'v', settings:'vaed' }},
+  cashier: { label:'كاشير استقبال', locked:false, perms:{
+    dashboard:'v', notifications:'vae', members:'vae', plans:'v', subscriptions:'vae', dues:'vae', payments:'vae', attendance:'va',
+    gates:'v', expenses:'va', coaches:'v', reports:'v', users:'', audit:'', settings:'' }},
   trainer: { label:'مدرب', locked:false, perms:{
-    dashboard:'v', notifications:'vae', members:'v', subscriptions:'v', payments:'', attendance:'vae',
-    gates:'v', expenses:'', coaches:'v', reports:'', users:'', settings:'' }},
+    dashboard:'v', notifications:'vae', members:'v', plans:'v', subscriptions:'v', dues:'v', payments:'', attendance:'vae',
+    gates:'v', expenses:'', coaches:'v', reports:'', users:'', audit:'', settings:'' }},
   reception: { label:'استقبال', locked:false, perms:{
-    dashboard:'v', notifications:'vaed', members:'vaed', subscriptions:'vae', payments:'va', attendance:'vae',
-    gates:'va', expenses:'', coaches:'v', reports:'', users:'', settings:'' }}
+    dashboard:'v', notifications:'vaed', members:'vaed', plans:'v', subscriptions:'vae', dues:'vae', payments:'va', attendance:'vae',
+    gates:'va', expenses:'', coaches:'v', reports:'', users:'', audit:'', settings:'' }}
 };
 
-const DEFAULT_SETTINGS = { gymName:'أوكسجين جيم', phone:'', address:'', currency:'ج.م',
-                sessionMonths:3, expirySoonDays:15, seasonYear:2026, passDays:90, passNotifyDays:5 };
+const DEFAULT_SETTINGS = { gymName:'اسبــاير جيم', phone:'', address:'', currency:'ج.م',
+                sessionMonths:3, expirySoonDays:15, seasonYear:2026, passDays:90, passNotifyDays:5,
+                gymLogo:'', whatsappTemplate:'مرحباً {name}، نود تذكيرك بأن اشتراكك في {gym} {status}. تاريخ الانتهاء: {end}. المتبقي: {due} {currency}.', receiptFooter:'شكراً لزيارتكم' };
 
 const DEFAULT_USERS = [
   { id:1, username:'admin',     pass:'admin123',     name:'مدير النظام', role:'admin',     active:true },
@@ -291,6 +295,10 @@ function defaultDB(){
     users: JSON.parse(JSON.stringify(DEFAULT_USERS)),
     roles: roles,
     accounts: [],
+    members: [],
+    plans: [],
+    audit: [],
+    cashCloses: [],
     notifications: [
       { id:1, title:'مرحبًا بك في نظام إدارة الجيم', body:'من شاشة الإشعارات يمكنك إرسال تنبيهات للأعضاء عبر واتساب أو الإيميل.', to:'all', at:new Date().toISOString(), seen:true },
       { id:2, title:'تنبيه قرب انتهاء الاشتراك', body:'ستظهر هنا تلقائيًا كل الإشعارات الجديدة الخاصة بالأعضاء (انتهاء الاشتراك، تجديد الحصص، اقتراب صلاحية الكارت).', to:'all', at:new Date().toISOString(), seen:true }
@@ -300,7 +308,7 @@ function defaultDB(){
     attendance: [],
     payments: [],
     quotas: {},
-    seq: { tx:0, ex:0, att:0, pay:0, user:6 }
+    seq: { tx:0, ex:0, att:0, pay:0, user:6, member:1, plan:1, audit:1, cashClose:1 }
   };
 }
 
@@ -308,8 +316,13 @@ function migrateDB(db){
   db.settings = Object.assign({}, DEFAULT_SETTINGS, db.settings || {});
   if (!Array.isArray(db.accounts)) db.accounts = [];
   if (!Array.isArray(db.notifications)) db.notifications = [];
+  if (!Array.isArray(db.members)) db.members = [];
+  if (!Array.isArray(db.plans)) db.plans = [];
+  if (!Array.isArray(db.audit)) db.audit = [];
+  if (!Array.isArray(db.cashCloses)) db.cashCloses = [];
   if (!db.quotas || typeof db.quotas !== 'object') db.quotas = {};
-  if (!db.seq) db.seq = { tx:0, ex:0, att:0, pay:0, user:6 };
+  if (!db.seq) db.seq = { tx:0, ex:0, att:0, pay:0, user:6, member:1, plan:1, audit:1, cashClose:1 };
+  ['member','plan','audit','cashClose'].forEach(k => { if (!db.seq[k]) db.seq[k] = 1; });
   /* صلاحيات الأقسام الجديدة (البوابة، الإشعارات...) للأدوار المحفوظة قديمًا */
   if (db.roles) Object.keys(db.roles).forEach(rid => {
     const r = db.roles[rid];
@@ -359,9 +372,148 @@ function resetDB(){
   DB = defaultDB(); saveDB();
 }
 
-/* ---------------------------------------------------------
-   Permissions
---------------------------------------------------------- */
+function nextSeq(key){
+  if (!DB.seq) DB.seq = {};
+  if (!DB.seq[key]) DB.seq[key] = 1;
+  return DB.seq[key]++;
+}
+function uidp(prefix){ return (prefix||'id') + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2,8); }
+
+function logAudit(action, entity, entityId, details){
+  try{
+    if (!Array.isArray(DB.audit)) DB.audit = [];
+    DB.audit.unshift({
+      id: nextSeq('audit'),
+      at: new Date().toISOString(),
+      user: USER ? (USER.name || USER.username || 'system') : 'system',
+      role: USER ? (USER.role || '') : '',
+      action, entity, entityId: entityId == null ? '' : String(entityId),
+      details: details || ''
+    });
+    if (DB.audit.length > 2000) DB.audit.length = 2000;
+  }catch(e){ console.warn('audit', e); }
+}
+
+function waLink(phone, text){
+  let p = String(phone||'').replace(/\D/g,'');
+  if (!p) return '';
+  if (p.startsWith('00')) p = p.slice(2);
+  if (p.startsWith('0')) p = '20' + p.slice(1);
+  if (!p.startsWith('20') && p.length === 10) p = '20' + p;
+  return 'https://wa.me/' + p + (text ? ('?text=' + encodeURIComponent(text)) : '');
+}
+
+function memberProfile(key){
+  if (!Array.isArray(DB.members)) DB.members = [];
+  return DB.members.find(m => m && m.key === key) || null;
+}
+function ensureMemberProfile(key, seed){
+  if (!Array.isArray(DB.members)) DB.members = [];
+  let p = DB.members.find(m => m && m.key === key);
+  if (!p){
+    p = Object.assign({ key, name:'', phone:'', memberNo:'', nationalId:'', altPhone:'', emergencyContact:'', healthNotes:'', birthDate:'', cardId:'', photo:'', notes:'', statusManual:'', createdAt:new Date().toISOString(), updatedAt:new Date().toISOString() }, seed||{});
+    DB.members.push(p);
+  }
+  return p;
+}
+function upsertMemberProfile(key, patch){
+  const p = ensureMemberProfile(key, {});
+  Object.assign(p, patch || {});
+  p.updatedAt = new Date().toISOString();
+  bumpDataRev();
+  return p;
+}
+function planById(id){ return (DB.plans||[]).find(p => String(p.id) === String(id)) || null; }
+
+function getMemberSessionBalance(key){
+  const p = memberProfile(key);
+  if (!p || p.sessionBalance === '' || p.sessionBalance === null || p.sessionBalance === undefined) return null;
+  const n = Number(p.sessionBalance);
+  return isFinite(n) ? n : null;
+}
+function setMemberSessionBalance(key, val){
+  const p = ensureMemberProfile(key, {});
+  p.sessionBalance = Math.max(0, Math.round(Number(val)||0));
+  p.updatedAt = new Date().toISOString();
+  return p.sessionBalance;
+}
+function addMemberSessions(key, n){
+  const cur = getMemberSessionBalance(key);
+  const base = cur === null ? 0 : cur;
+  return setMemberSessionBalance(key, base + Math.max(0, Math.round(Number(n)||0)));
+}
+function consumeSessionForMember(member, source){
+  if (!member || !member.key) return { ok:true, tracked:false };
+  const p = memberProfile(member.key);
+  const bal = getMemberSessionBalance(member.key);
+  // auto-track: if profile has sessionBalance set OR transactions indicate sessions
+  const hasSessionPlan = (member.packages||[]).some(x => /ses|session|حص|pt/i.test(String(x||''))) || (member.sessions > 0);
+  if (bal === null && !hasSessionPlan) return { ok:true, tracked:false };
+  const cur = bal === null ? 0 : bal;
+  if (cur <= 0) return { ok:false, tracked:true, balance:0, reason:'لا يوجد رصيد حصص متبقي' };
+  setMemberSessionBalance(member.key, cur - 1);
+  logAudit('session-use','member', member.key, (member.name||'') + ' -1 (' + (source||'attendance') + ') المتبقي=' + (cur-1));
+  return { ok:true, tracked:true, balance:cur-1 };
+}
+
+
+function downloadBlob(filename, blob){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function exportFullBackup(){
+  const payload = { exportedAt: new Date().toISOString(), app:'gym-app', version:1, db: DB };
+  downloadBlob('gym-backup-' + todayISO() + '.json', new Blob([JSON.stringify(payload, null, 2)], {type:'application/json'}));
+  logAudit('export','backup','','تصدير نسخة احتياطية كاملة');
+  saveDB();
+  toast('تم تنزيل النسخة الاحتياطية');
+}
+function importFullBackup(file, mode){
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('تعذر قراءة الملف'));
+    reader.onload = () => {
+      try{
+        const payload = JSON.parse(String(reader.result||''));
+        const incoming = payload && payload.db ? payload.db : payload;
+        if (!incoming || !Array.isArray(incoming.transactions)) throw new Error('ملف النسخة الاحتياطية غير صالح');
+        if (mode === 'replace'){
+          DB = migrateDB(incoming);
+          bumpDataRev(); saveDB();
+          logAudit('import','backup','','استعادة نسخة احتياطية (استبدال)');
+          resolve({mode:'replace'});
+        } else {
+          DB = migrateDB(DB);
+          const mergeArr = (key, idKey) => {
+            const cur = Array.isArray(DB[key]) ? DB[key] : [];
+            const inc = Array.isArray(incoming[key]) ? incoming[key] : [];
+            const seen = new Set(cur.map(x => String(x && (x[idKey] || x.id || JSON.stringify(x)))));
+            inc.forEach(x => { const k = String(x && (x[idKey] || x.id || JSON.stringify(x))); if (!seen.has(k)){ cur.push(x); seen.add(k); } });
+            DB[key] = cur;
+          };
+          mergeArr('transactions','id');
+          mergeArr('expenses','id');
+          mergeArr('attendance','id');
+          mergeArr('payments','id');
+          mergeArr('members','key');
+          mergeArr('plans','id');
+          mergeArr('accounts','id');
+          mergeArr('notifications','id');
+          mergeArr('cashCloses','id');
+          if (incoming.settings) DB.settings = Object.assign({}, incoming.settings, DB.settings);
+          bumpDataRev(); saveDB();
+          logAudit('import','backup','','استعادة نسخة احتياطية (دمج)');
+          resolve({mode:'merge'});
+        }
+      }catch(e){ reject(e); }
+    };
+    reader.readAsText(file);
+  });
+}
+
 function roleRec(roleId){ return DB.roles[roleId] || null; }
 const ACTION_CODE = { view:'v', add:'a', edit:'e', delete:'d' };
 function codeOf(action){ return ACTION_CODE[action] || action; }
@@ -413,17 +565,25 @@ function memberKey(t){
 function buildMembers(){
   if (_memCache && _memCache.rev === _dataRev) return _memCache.list;
   const map = new Map();
-  for (const t of DB.transactions){
-    if (!t || !t.name) continue;
-    const k = memberKey(t);
+  const ensure = (k, seed) => {
     let m = map.get(k);
     if (!m){
-      m = { key:k, name:normName(t.name), phone:normPhone(t.phone), memberNo:'',
-            total:0, paid:0, due:0, txCount:0, joinDate:null, lastDate:null,
-            endDate:null, types:new Set(), packages:[], discount:new Set(),
-            coaches:new Set(), months:new Set(), sessions:0 };
+      m = {
+        key:k, name:normName((seed&&seed.name)||''), phone:normPhone((seed&&seed.phone)||''), memberNo:'',
+        total:0, paid:0, due:0, txCount:0, joinDate:null, lastDate:null,
+        endDate:null, types:new Set(), packages:[], discount:new Set(),
+        coaches:new Set(), months:new Set(), sessions:0,
+        profileId:null, nationalId:'', altPhone:'', emergencyContact:'', healthNotes:'', birthDate:'', cardId:'', photo:'', notes:'', statusManual:''
+      };
       map.set(k, m);
     }
+    return m;
+  };
+
+  for (const t of (DB.transactions||[])){
+    if (!t || !t.name) continue;
+    const k = memberKey(t);
+    let m = ensure(k, t);
     const amt = Number(t.amount) || 0;
     const paid = (Number(t.cash)||0) + (Number(t.visa)||0) + (Number(t.instapay)||0) + (Number(t.vodafone)||0);
     m.total += amt; m.paid += paid; m.due += Number(t.remaining)||0;
@@ -442,6 +602,28 @@ function buildMembers(){
     if (t.month || t.date) m.months.add(periodOf(t));
     m.sessions += Number(t.sessions)||0;
   }
+
+  // merge independent profiles
+  for (const p of (DB.members||[])){
+    if (!p) continue;
+    const k = p.key || memberKey(p);
+    if (!k || k === '|') continue;
+    const m = ensure(k, p);
+    m.profileId = p.id || m.profileId || null;
+    if (p.name) m.name = normName(p.name);
+    if (p.phone) m.phone = normPhone(p.phone);
+    if (p.memberNo) m.memberNo = String(p.memberNo).trim();
+    if (p.nationalId) m.nationalId = p.nationalId;
+    if (p.altPhone) m.altPhone = p.altPhone;
+    if (p.emergencyContact) m.emergencyContact = p.emergencyContact;
+    if (p.healthNotes) m.healthNotes = p.healthNotes;
+    if (p.birthDate) m.birthDate = p.birthDate;
+    if (p.cardId) m.cardId = p.cardId;
+    if (p.photo) m.photo = p.photo;
+    if (p.notes) m.notes = p.notes;
+    if (p.statusManual) m.statusManual = p.statusManual;
+  }
+
   const out = Array.from(map.values());
   out.forEach(m => {
     m.types = Array.from(m.types);
@@ -449,7 +631,7 @@ function buildMembers(){
     m.discount = Array.from(m.discount);
     m.coaches = Array.from(m.coaches);
     m.months = Array.from(m.months).sort();
-    m.status = statusOf(m.endDate, m.lastDate);
+    m.status = m.statusManual || statusOf(m.endDate, m.lastDate);
     m.due = Math.round(m.due);
     m.total = Math.round(m.total);
     m.paid = Math.round(m.paid);
@@ -469,7 +651,6 @@ function buildMembers(){
   _memCache = { rev:_dataRev, list:out, byKey:byKey, byPhone:byPhone, byNo:byNo, byName:byName };
   return out;
 }
-
 function membersIndex(){
   buildMembers();
   return _memCache.byKey;
@@ -850,8 +1031,9 @@ PAGES.dashboard = function(){
     } catch(e){ console.error('chart err', e); }
   }, 100);
 
+    const defaultPwUsers = (DB.users||[]).filter(u => (DEFAULT_USERS||[]).some(d => d.username === u.username && d.pass === u.pass));
   return `
-  ${txs.length === 0 ? `<div class="notice warn">⚠️ لا توجد بيانات بعد على هذا الجهاز.
+  ${defaultPwUsers.length ? `<div class="notice warn">🔐 <b>تنبيه أمني:</b> يوجد ${defaultPwUsers.length} حساب بكلمة مرور افتراضية. غيّر كلمات المرور من صفحة <b>المستخدمون والصلاحيات</b>.</div>` : ''}  ${txs.length === 0 ? `<div class="notice warn">⚠️ لا توجد بيانات بعد على هذا الجهاز.
     ${cloudOnline() ? 'اضغط «مزامنة الآن» من شاشة الإعدادات لسحب البيانات من السحابة.'
       : 'اتصل بالمزامنة السحابية من شاشة الإعدادات، أو استورد نسخة احتياطية من نفس الشاشة.'}
     <button class="btn btn-sm" data-go="settings" style="margin-right:8px">فتح الإعدادات</button></div>` : ''}
@@ -928,6 +1110,8 @@ PAGES.dashboard = function(){
    الأعضاء
 ========================================================= */
 PAGES.members = function(){
+  // quick actions bar injected
+  const _membersHeaderExtra = can('members','add') ? '<button class="btn btn-accent" id="addMemberProfileBtn" style="margin-inline-start:8px">+ ملف عضو</button>' : '';
   const all = buildMembers();
   const q = UI.memberQuery.trim();
   let list = all.filter(m => {
@@ -1019,32 +1203,24 @@ PAGES.members = function(){
 };
 
 AFTER.members = function(){
-  const s = $('#mSearch');
-  if (s){
-    let tm = null;
-    s.addEventListener('input', e => {
-      UI.memberQuery = e.target.value; UI.memberLimit = ROW_PAGE;
-      const p = e.target.selectionStart;
-      if (tm) clearTimeout(tm);
-      tm = setTimeout(() => { tm = null; render(); const n = $('#mSearch'); if (n){ n.focus(); n.setSelectionRange(p,p); } }, 150);
-    });
+  const addMp = $('#addMemberProfileBtn'); if (addMp) addMp.onclick = () => openMemberProfileModal();
+  const head=document.querySelector('#view .page-head .page-actions')||document.querySelector('#view .page-head')||document.querySelector('#view .panel-head');
+  if(head && !document.getElementById('addMemberProfileBtn2')){
+    const b=document.createElement('button'); b.className='btn btn-accent'; b.id='addMemberProfileBtn2'; b.style.marginInlineStart='8px'; b.textContent='+ ملف عضو'; b.onclick=()=>openMemberProfileModal(); head.appendChild(b);
   }
-  const st = $('#mStatus'); if (st) st.addEventListener('change', e => { UI.memberStatus = e.target.value; UI.memberLimit = ROW_PAGE; render(); });
-  const ty = $('#mType');   if (ty) ty.addEventListener('change', e => { UI.memberType = e.target.value; UI.memberLimit = ROW_PAGE; render(); });
-  const more = $('#btnMoreMembers'); if (more) more.addEventListener('click', () => { UI.memberLimit = pageLimit('memberLimit') + ROW_PAGE; render(); });
-
-  const add = $('#btnAddMember'); if (add) add.addEventListener('click', () => openTxForm(null));
-  const imp = $('#btnImportCsv'); if (imp) imp.addEventListener('click', importCsv);
-  const exp = $('#btnExportMembers'); if (exp) exp.addEventListener('click', () => exportMembersCsv());
-  const expEx = $('#btnExportMembersExcel'); if (expEx) expEx.addEventListener('click', () => exportMembersExcel());
-  const sc = $('#btnScanMember'); if (sc) sc.addEventListener('click', () => openScanner(handleScanResult));
-
-  $$('[data-view-member]').forEach(b => b.addEventListener('click', () => viewMember(b.dataset.viewMember)));
-  $$('[data-card-member]').forEach(b => b.addEventListener('click', () => showMemberCard(b.dataset.cardMember)));
-  $$('[data-edit-member]').forEach(b => b.addEventListener('click', () => editMember(b.dataset.editMember)));
-  $$('[data-del-member]').forEach(b => b.addEventListener('click', () => delMember(b.dataset.delMember)));
-  wireNotifyButtons();
-};
+  // add profile buttons next to existing view buttons
+  $$('#view [data-view-member]').forEach(btn => {
+    if (btn.parentElement && !btn.parentElement.querySelector('[data-edit-member-row]')){
+      const b=document.createElement('button');
+      b.className='btn btn-sm';
+      b.setAttribute('data-edit-member-row', btn.getAttribute('data-view-member'));
+      b.textContent='ملف';
+      b.onclick = () => openMemberProfileModal(btn.getAttribute('data-view-member'));
+      btn.parentElement.appendChild(b);
+    }
+  });
+  $$('#view [data-edit-member-row]').forEach(btn => { if(!btn.onclick) btn.onclick = () => openMemberProfileModal(btn.getAttribute('data-edit-member-row')); });
+}
 
 /* ---------------------------------------------------------
    حصص العضو: سونا / بخار / InBody / جلسات مجانية (المتبقي)
@@ -1130,6 +1306,28 @@ function viewMember(key){
     <div class="small mut" style="margin-top:6px">${canEditQ
       ? 'عدّل الأرقام ثم اضغط «💾 حفظ الحصص» — تظهر حصص العضو المتبقية له في بوابته الخاصة.'
       : 'لتعديل الحصص تحتاج صلاحية «تعديل» في قسم الأعضاء.'}</div>
+    <h4 style="margin:18px 0 8px">📅 سجل الحضور <span class="mut small" style="font-weight:400">(تفصيلي + إحصاء التزام)</span></h4>
+    ${(() => {
+      const att = (DB.attendance||[]).filter(a => (m.phone && a.phone && canonPhone(a.phone)===canonPhone(m.phone)) || normName(a.name).toLowerCase()===normName(m.name).toLowerCase())
+        .slice().sort((a,b)=> (String(b.date||'')+String(b.time||'')).localeCompare(String(a.date||'')+String(a.time||'')));
+      const now = new Date();
+      const thisMonth = todayISO().slice(0,7);
+      const monthCount = att.filter(a=>String(a.date||'').slice(0,7)===thisMonth).length;
+      const last = att[0];
+      const days30 = att.filter(a=>a.date && a.date >= addDays(todayISO(), -30)).length;
+      const bal = getMemberSessionBalance(m.key);
+      return '<div class="stat-row" style="margin-bottom:10px">'
+        + '<div class="stat-box"><div class="s-lb">إجمالي الحضور</div><div class="s-vl mono">'+fmt(att.length)+'</div></div>'
+        + '<div class="stat-box"><div class="s-lb">هذا الشهر</div><div class="s-vl mono">'+fmt(monthCount)+'</div></div>'
+        + '<div class="stat-box"><div class="s-lb">آخر 30 يوم</div><div class="s-vl mono">'+fmt(days30)+'</div></div>'
+        + '<div class="stat-box"><div class="s-lb">آخر حضور</div><div class="s-vl">'+(last?fmtDate(last.date)+' '+esc(last.time||''):'—')+'</div></div>'
+        + '<div class="stat-box"><div class="s-lb">رصيد الحصص</div><div class="s-vl mono">'+(bal===null?'غير متتبع':fmt(bal))+'</div></div>'
+        + '</div>'
+        + '<div class="tbl-wrap" style="max-height:220px"><table class="tbl"><thead><tr><th>التاريخ</th><th>الوقت</th><th>ملاحظة</th></tr></thead><tbody>'
+        + (att.length ? att.slice(0,60).map(a=>'<tr><td>'+fmtDate(a.date)+'</td><td class="mono">'+esc(a.time||'—')+'</td><td>'+esc(a.note||'')+'</td></tr>').join('') : '<tr><td colspan="3" class="mut">لا يوجد حضور مسجل</td></tr>')
+        + '</tbody></table></div>' + (att.length>60?'<div class="small mut" style="margin-top:6px">عرض آخر 60 سجل من '+att.length+'</div>':'');
+    })()}
+
     <h4 style="margin:18px 0 8px">سجل الاشتراكات</h4>
     <div class="tbl-wrap" style="max-height:280px">
       <table class="tbl">
@@ -1314,6 +1512,101 @@ const PACKAGES = ['12MON+3MONFREE','12MON+1MONFREE+1MONFREZZE','12MONTHS','6MONT
   '1MONTH','FITNESS','CONDITIONING','PT40SES','PT30SES','PT25SES','PT20SES','PT15SES','PT12SES',
   'GX 1MONTH 12SES','DAYUSE','INBODY','3MON+25SES','6MON+15SES','12MON+40SES'];
 
+
+/* =========================================================
+   الباقات والخطط
+========================================================= */
+PAGES.plans = function(){
+  const list = (DB.plans||[]).slice().sort((a,b)=> (b.active===a.active? (a.name||'').localeCompare(b.name||'', 'ar') : (b.active?1:0)-(a.active?1:0)));
+  return `
+  <div class="page-head">
+    <div>
+      <h2>الباقات والخطط</h2>
+      <p class="mut">تعريف الباقات (المدة، السعر، عدد الحصص، النوع) لاستخدامها عند تسجيل الاشتراكات.</p>
+    </div>
+    <div class="page-actions">
+      ${can('plans','add') ? '<button class="btn btn-accent" id="addPlanBtn">+ إضافة باقة</button>' : ''}
+    </div>
+  </div>
+  <div class="panel">
+    <div class="panel-head"><h3>قائمة الباقات</h3><span class="badge b-acc">${list.length} باقة</span></div>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>الاسم</th><th>النوع</th><th>المدة</th><th>الحصص</th><th class="num">السعر</th><th>الحالة</th><th>إجراء</th></tr></thead>
+        <tbody>
+          ${list.length ? list.map(p => `
+            <tr>
+              <td><b>${esc(p.name||'')}</b><div class="small mut">${esc(p.notes||'')}</div></td>
+              <td>${esc(p.type||'-')}</td>
+              <td>${p.durationMonths? (p.durationMonths+' شهر') : (p.durationDays? (p.durationDays+' يوم') : '-')}</td>
+              <td>${p.sessions? p.sessions : 'مفتوح'}</td>
+              <td class="num">${fmt(p.price||0)}</td>
+              <td>${p.active!==false ? '<span class="badge b-ok">مفعّلة</span>' : '<span class="badge b-mut">موقوفة</span>'}</td>
+              <td class="nowrap">
+                ${can('plans','edit') ? `<button class="btn btn-sm" data-edit-plan="${p.id}">تعديل</button>` : ''}
+                ${can('plans','delete') ? `<button class="btn btn-sm btn-danger" data-del-plan="${p.id}">حذف</button>` : ''}
+              </td>
+            </tr>`).join('') : noRow(7)}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+};
+
+AFTER.plans = function(){
+  const add = $('#addPlanBtn');
+  if (add) add.onclick = () => openPlanModal();
+  $$('#view [data-edit-plan]').forEach(btn => btn.onclick = () => openPlanModal(btn.getAttribute('data-edit-plan')));
+  $$('#view [data-del-plan]').forEach(btn => btn.onclick = () => {
+    const id = btn.getAttribute('data-del-plan');
+    const p = (DB.plans||[]).find(x=>String(x.id)===String(id));
+    if (!p) return;
+    if (!confirm('حذف الباقة "' + (p.name||'') + '"؟')) return;
+    DB.plans = (DB.plans||[]).filter(x=>String(x.id)!==String(id));
+    logAudit('delete','plan',id,p.name||'');
+    saveDB(); render(); toast('تم حذف الباقة');
+  });
+};
+
+function openPlanModal(id){
+  const p = id ? (DB.plans||[]).find(x=>String(x.id)===String(id)) : null;
+  openModal(p ? 'تعديل باقة' : 'إضافة باقة', `
+    <form id="modalForm">
+      <div class="form-grid">
+        <label class="field"><span>اسم الباقة *</span><input name="name" id="plName" value="${esc(p?.name||'')}" required></label>
+        <label class="field"><span>النوع</span><input name="type" id="plType" value="${esc(p?.type||'')}" placeholder="BODYBUILDING / FITNESS / ..."></label>
+        <label class="field"><span>المدة (أشهر)</span><input name="durationMonths" id="plMonths" type="number" min="0" value="${p?.durationMonths||''}"></label>
+        <label class="field"><span>المدة (أيام) - اختياري</span><input name="durationDays" id="plDays" type="number" min="0" value="${p?.durationDays||''}"></label>
+        <label class="field"><span>عدد الحصص (0 = مفتوح)</span><input name="sessions" id="plSessions" type="number" min="0" value="${p?.sessions||''}"></label>
+        <label class="field"><span>السعر</span><input name="price" id="plPrice" type="number" min="0" step="0.5" value="${p?.price||''}"></label>
+        <label class="field full"><span>ملاحظات</span><input name="notes" id="plNotes" value="${esc(p?.notes||'')}"></label>
+        <label class="field"><span>مفعّلة</span><select name="active" id="plActive"><option value="1" ${p?.active!==false?'selected':''}>نعم</option><option value="0" ${p?.active===false?'selected':''}>لا</option></select></label>
+      </div>
+      <div class="form-actions" style="margin-top:14px;display:flex;gap:8px;justify-content:flex-start;">
+        <button type="submit" class="btn btn-accent">حفظ</button>
+        <button type="button" class="btn btn-ghost" id="plCancel">إلغاء</button>
+      </div>
+    </form>`, '', () => {
+      const name = $('#plName').value.trim();
+      if (!name){ toast('اسم الباقة مطلوب','err'); return; }
+      const rec = {
+        id: p ? p.id : nextSeq('plan'),
+        name,
+        type: $('#plType').value.trim(),
+        durationMonths: Number($('#plMonths').value)||0,
+        durationDays: Number($('#plDays').value)||0,
+        sessions: Number($('#plSessions').value)||0,
+        price: Number($('#plPrice').value)||0,
+        notes: $('#plNotes').value.trim(),
+        active: $('#plActive').value === '1',
+        updatedAt: new Date().toISOString()
+      };
+      if (!p) { rec.createdAt = new Date().toISOString(); if(!Array.isArray(DB.plans)) DB.plans=[]; DB.plans.push(rec); logAudit('add','plan',rec.id,rec.name); }
+      else { Object.assign(p, rec); logAudit('edit','plan',p.id,p.name); }
+      saveDB(); closeModal(); render(); toast('تم حفظ الباقة');
+    });
+  setTimeout(()=>{ const c=$('#plCancel'); if(c) c.onclick=closeModal; },0);
+}
 PAGES.subscriptions = function(){
   const q = UI.txQuery.trim();
   let list = monthTx(UI.txMonth === 'all' ? null : UI.txMonth);
@@ -1484,6 +1777,26 @@ function openTxForm(id){
   };
   ['amount','cash','visa','instapay','vodafone'].forEach(n => f[n].addEventListener('input', recalc));
   recalc();
+  const planSel = $('#txPlanSel');
+  if (planSel) planSel.addEventListener('change', () => {
+    const opt = planSel.options[planSel.selectedIndex];
+    if (!opt || !opt.value) return;
+    const months = Number(opt.dataset.months)||0;
+    const days = Number(opt.dataset.days)||0;
+    const price = Number(opt.dataset.price)||0;
+    const type = opt.dataset.type||'';
+    const name = opt.dataset.name||'';
+    const sessions = Number(opt.dataset.sessions)||0;
+    if (name) f.duration.value = name;
+    if (price > 0) { f.amount.value = price; }
+    if (type && f.type) { f.type.value = type; }
+    if (f.date.value){
+      if (months > 0) f.endDate.value = addMonths(f.date.value, months);
+      else if (days > 0) f.endDate.value = addDays(f.date.value, days);
+    }
+    if (sessions > 0 && !f.note.value) f.note.value = 'عدد الحصص: ' + sessions;
+    recalc();
+  });
 
   $('#saveTx').addEventListener('click', () => {
     if (!f.name.value.trim()){ toast('اسم العضو مطلوب', 'err'); return; }
@@ -1507,8 +1820,24 @@ function openTxForm(id){
       const months = getMonthsFrom(rec.duration);
       if (months != null) rec.endDate = addMonths(rec.date, months);
     }
-    if (t){ Object.assign(t, rec); }
-    else { rec.id = ++DB.seq.tx; if (!rec.id || DB.transactions.some(x=>x.id===rec.id)) rec.id = uid(); DB.transactions.push(rec); }
+    if (t){ Object.assign(t, rec); logAudit('edit','transaction', t.id, rec.name); }
+    else { rec.id = ++DB.seq.tx; if (!rec.id || DB.transactions.some(x=>x.id===rec.id)) rec.id = uid(); DB.transactions.push(rec); logAudit('add','transaction', rec.id, rec.name); }
+    // upsert member profile automatically
+    try {
+      const mKey = memberKey(rec);
+      if (mKey && mKey !== '|') {
+        const mp = ensureMemberProfile(mKey, { name: rec.name, phone: rec.phone, memberNo: rec.memberId || '' });
+        mp.name = rec.name || mp.name;
+        mp.phone = rec.phone || mp.phone;
+        if (rec.memberId) mp.memberNo = rec.memberId;
+        if (rec.birthDate) mp.birthDate = rec.birthDate;
+        mp.updatedAt = new Date().toISOString();
+        // add sessions balance if this subscription includes sessions
+        const plan = (DB.plans||[]).find(p => String(p.id) === String((f.planId && f.planId.value) || ''));
+        const sess = Number((plan && plan.sessions) || rec.sessions || 0) || 0;
+        if (sess > 0 && !t) { mp.sessionBalance = (Number(mp.sessionBalance)||0) + sess; }
+      }
+    } catch(e) { console.warn('member profile upsert', e); }
     saveDB(); closeModal(); render(); renderNav();
     toast(t ? 'تم تعديل الاشتراك' : 'تمت إضافة العضو بنجاح');
   });
@@ -1653,335 +1982,121 @@ function openAttForm(){
     const f = $('#modalForm');
     const name = normName(f.name.value);
     if (!name){ toast('اسم العضو مطلوب', 'err'); return; }
+    const phone = normPhone(f.phone.value);
+    // check member status / sessions
+    const m = buildMembers().find(x => (phone && canonPhone(x.phone)===canonPhone(phone)) || normName(x.name).toLowerCase()===name.toLowerCase());
+    if (m) {
+      const decision = gateAccessDecision(m);
+      if (!decision.ok){ toast('لا يمكن تسجيل الحضور: ' + decision.reason, 'err'); return; }
+      const cons = consumeSessionForMember(m, 'attendance');
+      if (!cons.ok){ toast('لا يمكن تسجيل الحضور: ' + (cons.reason||'لا يوجد رصيد حصص'), 'err'); return; }
+    }
     const now = new Date();
     DB.attendance.push({
       id: ++DB.seq.att || uid(), date: f.date.value, time: pad(now.getHours()) + ':' + pad(now.getMinutes()),
-      name: name, phone: normPhone(f.phone.value), note: f.note.value.trim()
+      name: name, phone: phone, note: f.note.value.trim()
     });
-    saveDB(); closeModal(); render(); toast('تم تسجيل الحضور ✅');
+    saveDB(); closeModal(); render(); toast('تم تسجيل الحضور ✅' + (m && getMemberSessionBalance(m.key)!==null ? (' — الرصيد المتبقي: '+getMemberSessionBalance(m.key)) : ''));
   });
+};
+
+function getDuesFiltered(){
+  const list = buildMembers();
+  const q = (UI.duesQuery||'').trim();
+  const filter = UI.duesFilter || 'all';
+  let rows = list.map(m => {
+    const daysLeft = m.endDate ? daysBetween(todayISO(), m.endDate) : null;
+    return Object.assign({}, m, { daysLeft });
+  }).filter(m => {
+    const due = Number(m.due)||0;
+    const soon = m.status === 'soon';
+    const expired = m.status === 'expired';
+    if (filter === 'due') return due > 0;
+    if (filter === 'expired') return expired;
+    if (filter === 'soon') return soon;
+    if (filter === 'active') return m.status === 'active';
+    return (due > 0 || expired || soon);
+  });
+  if (q) rows = rows.filter(m => matchQuery(q, [m.name, m.phone, m.memberNo, m.cardId]));
+  rows.sort((a,b) => (Number(b.due)||0) - (Number(a.due)||0) || (a.daysLeft??9999) - (b.daysLeft??9999));
+  return rows;
+}
+function exportDuesCsv(){
+  const rows = getDuesFiltered();
+  if (!rows.length){ toast('لا توجد بيانات للتصدير','err'); return; }
+  const header = ['الاسم','الهاتف','رقم العضوية','الحالة','تاريخ الانتهاء','المتبقي','المدفوع','رسالة واتساب'];
+  const lines = [header.join(',')];
+  rows.forEach(m => {
+    const msg = buildReminderMsg(m).replace(/"/g,'""');
+    const vals = [m.name||'', m.phone||'', m.memberNo||'', (STATUS_META[m.status]||{}).label||m.status||'', m.endDate||'', m.due||0, m.paid||0, msg];
+    lines.push(vals.map(v => '"'+String(v??'').replace(/"/g,'""')+'"').join(','));
+  });
+  downloadBlob('dues-reminders-' + todayISO() + '.csv', new Blob(['\uFEFF'+lines.join('\n')], {type:'text/csv;charset=utf-8;'}));
+  toast('تم تصدير قائمة المستحقين ('+rows.length+')');
+}
+async function copyDuesMessages(){
+  const rows = getDuesFiltered().filter(m => m.phone);
+  if (!rows.length){ toast('لا توجد أرقام للتذكير','err'); return; }
+  const text = rows.map(m => (m.name||'') + ' ('+(m.phone||'')+'):\n' + buildReminderMsg(m)).join('\n\n----------------\n\n');
+  try { await navigator.clipboard.writeText(text); toast('تم نسخ '+rows.length+' رسالة'); }
+  catch(e){ prompt('انسخ الرسائل:', text.slice(0,2000)); }
+}
+function buildReminderMsg(m){
+  const tmpl = (DB.settings && DB.settings.whatsappTemplate) || 'مرحباً {name}، نود تذكيرك بخصوص اشتراكك في {gym}.';
+  const status = m.status==='expired' ? 'منتهي' : (m.status==='soon' ? 'قارب على الانتهاء' : (Number(m.due)>0 ? 'عليه متبقي' : 'نشط'));
+  return tmpl
+    .replaceAll('{name}', m.name||'')
+    .replaceAll('{gym}', (DB.settings&&DB.settings.gymName)||'الجيم')
+    .replaceAll('{status}', status)
+    .replaceAll('{end}', m.endDate?fmtDate(m.endDate):'-')
+    .replaceAll('{due}', String(m.due||0))
+    .replaceAll('{currency}', (DB.settings&&DB.settings.currency)||'');
 }
 
 /* =========================================================
-   البوابة والكاميرات (Hikvision) — حضور تلقائي عند الدخول
+   سجل التدقيق
 ========================================================= */
-const GATE_SEEN_KEY = 'gym_gate_seen_v1';
-const GATE = { events:[], eventsRev:null, eventsLoaded:false, status:null, online:false, timer:null, camTimer:null, _seen:null, cfg:null };
-
-function gateSeen(){
-  if (!GATE._seen){
-    let a = [];
-    try{ a = JSON.parse(localStorage.getItem(GATE_SEEN_KEY) || '[]'); }catch(e){}
-    GATE._seen = new Set(Array.isArray(a) ? a : []);
-  }
-  return GATE._seen;
-}
-function gateSeenSave(){
-  try{
-    const arr = Array.from(gateSeen());
-    localStorage.setItem(GATE_SEEN_KEY, JSON.stringify(arr.slice(-800)));
-  }catch(e){}
-}
-async function gateFetch(path){
-  try{
-    const r = await fetch(path + (path.indexOf('?') >= 0 ? '&' : '?') + 'ts=' + Date.now(), { cache:'no-store' });
-    if (!r.ok) return null;
-    return await r.json();
-  }catch(e){ return null; }
-}
-function toMinutes(t){
-  const m = /(\d{1,2}):(\d{2})/.exec(String(t || ''));
-  return m ? (Number(m[1]) * 60 + Number(m[2])) : -9999;
-}
-function gateEventDate(ev){ const t = String(ev.t || ''); return /^\d{4}-\d{2}-\d{2}/.test(t) ? t.slice(0,10) : todayISO(); }
-function gateEventTime(ev){
-  const t = String(ev.t || '');
-  if (t.length >= 16 && t[4] === '-') return t.slice(11,16);
-  const now = new Date();
-  return pad(now.getHours()) + ':' + pad(now.getMinutes());
-}
-/* مطابقة حدث البوابة بأحد الأعضاء: كارت/تليفون/اسم (باستخدام فهارس الكاش — بدون إعادة بناء) */
-function matchGateMember(ev){
-  buildMembers();
-  const c = _memCache;
-  const card = String(ev.card || '').trim();
-  const digits = card.replace(/\D/g, '');
-  let m = null;
-  if (digits) m = c.byPhone.get(canonPhone(digits)) || null;
-  if (!m && card) m = c.byNo.get(card.toUpperCase()) || null;
-  const nm = normName(ev.name).toLowerCase();
-  if (!m && nm && nm !== 'unknown' && nm !== 'غير معروف') m = c.byName.get(nm) || null;
-  return m;
-}
-/* تسجيل الحضور التلقائي للأحداث الجديدة (مرة واحدة لكل حدث) */
-function processGateEvents(list){
-  if (!Array.isArray(list) || !list.length || !USER || isMember()) return 0;
-  const seen = gateSeen();
-  let added = 0, changed = false;
-  list.slice().sort((a,b) => String(a.t || '').localeCompare(String(b.t || ''))).forEach(ev => {
-    if (!ev || !ev.id || seen.has(ev.id)) return;
-    seen.add(ev.id); changed = true;
-    const m = matchGateMember(ev);
-    if (!m) return;
-    const date = gateEventDate(ev), time = gateEventTime(ev);
-    /* منع التكرار: نفس العضو في نفس اليوم خلال 10 دقائق */
-    const dup = DB.attendance.some(a => a.date === date && a.phone && m.phone &&
-      canonPhone(a.phone) === canonPhone(m.phone) &&
-      Math.abs(toMinutes(a.time) - toMinutes(time)) <= 10);
-    if (dup) return;
-    DB.attendance.push({
-      id: ++DB.seq.att || uid(), date: date, time: time,
-      name: m.name, phone: m.phone,
-      note: '🚪 ' + (ev.gate || 'البوابة') + (ev.door ? ' · باب ' + ev.door : '')
-    });
-    added++;
-  });
-  if (changed){ gateSeenSave(); }
-  if (added){
-    saveDB();
-    toast('🚪 حضور تلقائي من البوابة: ' + added + ' سجل', 'ok');
-    if (PAGE === 'attendance' || PAGE === 'gates') render();
-  }
-  return added;
-}
-/* الاستطلاع: نجيب الحالة الصغيرة أولًا (أقل من 1 كيلوبايت)، وملف الأحداث (كبير) فقط لما يتغير */
-async function gatePoll(){
-  if (!USER || isMember()) return;
-  const st = await gateFetch('gate-status.json');
-  GATE.status = st;
-  if (!st){
-    GATE.online = false;
-    if (PAGE === 'gates') renderGatesLive(false);
-    return;
-  }
-  const rev = (st.eventsRev !== undefined) ? String(st.eventsRev || '') : null;
-  const unchanged = GATE.eventsLoaded && rev !== null && rev === GATE.eventsRev;
-  let eventsChanged = false;
-  if (unchanged){
-    GATE.online = true;
-  } else {
-    const evFile = await gateFetch('gate-events.json');
-    if (evFile && Array.isArray(evFile.events)){
-      GATE.events = evFile.events;
-      GATE.eventsRev = (rev !== null) ? rev : String(evFile.updated || '');
-      GATE.eventsLoaded = true;
-      GATE.online = true;
-      eventsChanged = true;
-      processGateEvents(evFile.events);
-    } else {
-      GATE.online = false;
-    }
-  }
-  if (PAGE === 'gates') renderGatesLive(eventsChanged);
-}
-function gateStartPolling(){
-  if (GATE.timer) return;
-  let fails = 0;
-  const tick = async () => {
-    if (!USER || isMember()){ return; }
-    const wasOnline = GATE.online;
-    await gatePoll();
-    fails = GATE.online ? 0 : fails + 1;
-    /* الجسر غير متاح (نسخة الإنترنت مثلاً): نتراجع لدورة كل 60 ثانية */
-    const period = fails >= 2 ? 60000 : 5000;
-    if (period !== GATE.period){
-      GATE.period = period;
-      clearInterval(GATE.timer);
-      GATE.timer = setInterval(tick, period);
-    }
-    if (!wasOnline && GATE.online && PAGE === 'gates') render();
-  };
-  GATE.period = 5000;
-  GATE.timer = setInterval(tick, 5000);
-  tick();
-}
-/* تحديث جزئي للشاشة بدون إعادة رسم (حتى لا يضيع نص الإعدادات) */
-function renderGatesLive(refreshEvents){
-  if (refreshEvents !== false){
-    const body = $('#gateEventsBody');
-    if (body) body.innerHTML = gateEventsRows();
-  }
-  const line = $('#gateStatusLine');
-  if (line) line.innerHTML = gateStatusLine();
-}
-function gateStatusLine(){
-  if (GATE.online) return '🟢 الجسر متصل — آخر تحديث ' + new Date().toLocaleTimeString('en-GB');
-  return '🔴 الجسر غير متاح — شغّل <b>start-gates.bat</b> على جهاز الجيم (أو وضع المحاكاة)';
-}
-function gateEventsRows(){
-  if (!GATE.events.length)
-    return '<tr><td colspan="7" class="mut center">لا توجد أحداث بعد — البوابة ترسل الأحداث فور حدوثها</td></tr>';
-  const today = todayISO();
-  return GATE.events.slice(0, 40).map(ev => {
-    const m = matchGateMember(ev);
-    const d = gateEventDate(ev);
-    const okRes = !ev.result || /success|0|valid/i.test(String(ev.result));
-    return `<tr>
-      <td class="num mono">${esc(d)} ${esc(gateEventTime(ev))}</td>
-      <td>${esc(ev.gate || '—')}${ev.door ? ' <span class="small mut">(باب ' + esc(ev.door) + ')</span>' : ''}</td>
-      <td><b>${esc(ev.name || '—')}</b></td>
-      <td class="mono" dir="ltr">${esc(ev.card || '—')}</td>
-      <td>${m ? '✅ ' + esc(m.name) + ' <span class="badge ' + (m.status === 'expired' ? 'b-bad' : (m.status === 'soon' ? 'b-warn' : 'b-ok')) + '">' + esc((STATUS_META[m.status] || {}).label || '') + '</span>'
-              : '<span class="badge b-bad">⚠️ غير معروف</span>'}</td>
-      <td>${okRes ? '<span class="badge b-ok">دخول</span>' : '<span class="badge b-mut">' + esc(ev.result) + '</span>'}</td>
-      <td class="small mut">${d === today ? 'اليوم' : esc(d)}</td>
-    </tr>`;
-  }).join('');
-}
-
-PAGES.gates = function(){
-  const st = GATE.status;
-  const devs = (st && st.devices) || [];
-  const cams = (st && st.cameras) || [];
-  const today = todayISO();
-  const todayEv = GATE.events.filter(e => gateEventDate(e) === today).length;
-  const todayAtt = DB.attendance.filter(a => a.date === today && String(a.note || '').indexOf('🚪') === 0).length;
-  const unknown = GATE.events.filter(e => !matchGateMember(e)).length;
-  const kpi = (cls, ico, lb, vl, sub) =>
-    '<div class="kpi ' + cls + '"><span class="k-ico">' + ico + '</span>' +
-    '<div class="k-lb">' + lb + '</div><div class="k-vl mono">' + vl + '</div>' +
-    (sub ? '<div class="k-sub">' + sub + '</div>' : '') + '</div>';
-  const canCfg = can('gates','edit');
-  const localHost = (location.protocol === 'file:' || ['localhost','127.0.0.1','[::1]'].indexOf(location.hostname) >= 0);
-
+PAGES.audit = function(){
+  const q = (UI.auditQuery||'').trim().toLowerCase();
+  let rows = (DB.audit||[]).slice();
+  if (q) rows = rows.filter(r => [r.user,r.action,r.entity,r.entityId,r.details,r.role].some(v => String(v||'').toLowerCase().includes(q)));
+  rows = rows.slice(0, 300);
   return `
-  <div class="notice ${GATE.online ? 'ok' : 'warn'}">🚧 <b>ربط البوابات والكاميرات (Hikvision):</b>
-    كل دخول للعضو يُسجَّل <b>حضورًا تلقائيًا</b> في شاشة الحضور فورًا (مع الاسم والباب والوقت).
-    ${GATE.online ? 'الجسر يعمل الآن ✅' : 'شغّل الجسر على جهاز الجيم: <b>start-gates.bat</b> — وبدون أجهزة جرّب <b>وضع المحاكاة</b>.'}</div>
-
-  <div class="kpis">
-    ${kpi(GATE.online ? 'k-green' : 'k-red', '🔗', 'حالة الجسر', GATE.online ? 'متصل' : 'غير متصل', 'يتجدد كل 5 ثوانٍ')}
-    ${kpi('', '🚪', 'أحداث اليوم', fmt(todayEv), 'إجمالي ' + fmt(GATE.events.length))}
-    ${kpi('k-blue', '✅', 'حضور تلقائي اليوم', fmt(todayAtt), 'من البوابة')}
-    ${kpi(unknown ? 'k-yellow' : '', '⚠️', 'أحداث غير مطابقة', fmt(unknown), 'كارت أو اسم غير معروف')}
-    ${kpi('k-purple', '📷', 'الكاميرات', fmt(cams.filter(c => c.ok).length) + '/' + fmt(cams.length), 'لحظية')}
-  </div>
-
-  <div class="panel">
-    <div class="sec-title">📡 حالة الأجهزة <span class="small mut" id="gateStatusLine">${gateStatusLine()}</span></div>
-    ${devs.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>الجهاز</th><th>IP</th><th>الحالة</th><th>آخر اتصال</th><th>آخر حدث</th></tr></thead><tbody>
-      ${devs.map(d => `<tr>
-        <td><b>${esc(d.name)}</b></td>
-        <td class="mono" dir="ltr">${esc(d.ip)}</td>
-        <td>${d.ok ? '<span class="badge b-ok">يعمل</span>' : '<span class="badge b-bad">معطل</span>' + (d.error ? ' <span class="small mut">' + esc(d.error) + '</span>' : '')}</td>
-        <td class="mono">${esc(d.lastEvent || '—')}</td>
-        <td class="mono">${esc(d.lastEvent || '—')}</td>
-      </tr>`).join('')}
-    </tbody></table></div>` : '<div class="mut">لا يوجد جسر — شغّل start-gates.bat لعرض حالة الأجهزة</div>'}
-  </div>
-
-  <div class="panel">
-    <div class="sec-title">📷 الكاميرات (لقطة مباشرة)
-      <button class="btn btn-sm" id="btnCamRefresh" style="float:left">🔄 تحديث</button></div>
-    ${cams.length ? `<div class="gate-cams">${cams.map((c,i) => `
-      <figure class="gate-cam ${c.ok ? '' : 'off'}">
-        <img src="${esc(c.file)}?ts=${Date.now()}" alt="${esc(c.name)}" loading="lazy"
-             onerror="this.parentElement.classList.add('off')">
-        <figcaption>${esc(c.name)} ${c.ok ? '' : '· غير متاح'}</figcaption>
-      </figure>`).join('')}</div>`
-      : '<div class="mut">لا توجد كاميرات مهيأة — أضفها من الإعدادات بالأسفل</div>'}
-  </div>
-
-  <div class="panel">
-    <div class="sec-title">📜 أحداث البوابة (مباشر)
-      <button class="btn btn-sm" id="btnGateSim" style="float:left">🧪 محاكاة حدث بوابة</button></div>
-    <div class="tbl-wrap"><table class="tbl">
-      <thead><tr><th>التاريخ والوقت</th><th>البوابة</th><th>الاسم من الجهاز</th><th>الكارت</th><th>مطابق لعضو</th><th>النتيجة</th><th></th></tr></thead>
-      <tbody id="gateEventsBody">${gateEventsRows()}</tbody>
-    </table></div>
-    <div class="small mut" style="margin-top:8px">
-      الحضور التلقائي يسجل مرة واحدة لكل حدث، ويتجنّب التكرار خلال 10 دقائق لنفس العضو.
-      أحداث اليوم فقط تُرحَّل لشاشة الحضور بحسب تاريخ الحدث من الجهاز.
+  <div class="page-head">
+    <div>
+      <h2>سجل التدقيق</h2>
+      <p class="mut">متابعة من أضاف/عدّل/حذف داخل النظام (آخر 2000 حركة محفوظة).</p>
+    </div>
+    <div class="page-actions">
+      ${can('audit','delete') ? '<button class="btn btn-ghost" id="clearAuditBtn">مسح السجل</button>' : ''}
     </div>
   </div>
-
-  ${canCfg ? `
   <div class="panel">
-    <div class="sec-title">⚙️ إعدادات الأجهزة (gate-config.json)</div>
-    ${localHost ? '' : '<div class="notice warn">⚠️ تعديل الإعدادات متاح فقط من الجهاز المحلي (localhost) — على النسخة المنشورة على الإنترنت افتح التطبيق من جهاز الجيم.</div>'}
-    <label class="field full"><span>ملف الإعدادات (JSON)</span>
-      <textarea id="gateCfgText" rows="12" dir="ltr" style="font-family:monospace;font-size:12px"
-        ${localHost ? '' : 'disabled'}>${esc(GATE.cfg || '')}</textarea></label>
-    <div class="small mut" style="margin-bottom:8px">
-      devices = البوابات (ip/user/pass) · cameras = الكاميرات · sim = true لوضع المحاكاة بدون أجهزة.
-      بعد الحفظ يعيد الجسر القراءة تلقائيًا خلال ثوانٍ (بدون إعادة تشغيل).
+    <div class="panel-head">
+      <h3>آخر الحركات</h3>
+      <input id="auditSearch" class="input" placeholder="بحث..." value="${esc(q)}" style="max-width:260px">
     </div>
-    <button class="btn btn-accent" id="btnGateCfgSave" ${localHost ? '' : 'disabled'}>💾 حفظ الإعدادات</button>
-    <button class="btn" id="btnGateCfgReload">↻ إعادة تحميل</button>
-  </div>` : ''}
-  `;
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>الوقت</th><th>المستخدم</th><th>الإجراء</th><th>الكيان</th><th>المعرف</th><th>تفاصيل</th></tr></thead>
+        <tbody>
+          ${rows.map(r => `<tr>
+            <td class="nowrap">${fmtDateTime(r.at)}</td>
+            <td>${esc(r.user||'')}<div class="small mut">${esc(r.role||'')}</div></td>
+            <td>${esc(r.action||'')}</td>
+            <td>${esc(r.entity||'')}</td>
+            <td class="mono">${esc(r.entityId||'')}</td>
+            <td>${esc(r.details||'')}</td>
+          </tr>`).join('') || noRow(6)}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
 };
-
-AFTER.gates = function(){
-  /* حالة + أحداث مباشرة */
-  gateStartPolling();
-  /* تحديث اللقطات كل 8 ثوانٍ (متوقف عند مغادرة الشاشة) */
-  if (GATE.camTimer){ clearInterval(GATE.camTimer); GATE.camTimer = null; }
-  const refreshCams = () => {
-    if (PAGE !== 'gates'){ clearInterval(GATE.camTimer); GATE.camTimer = null; return; }
-    $$('.gate-cam img').forEach(img => {
-      const src = img.getAttribute('src').split('?')[0];
-      img.src = src + '?ts=' + Date.now();
-    });
-  };
-  GATE.camTimer = setInterval(refreshCams, 8000);
-
-  const rc = $('#btnCamRefresh');
-  if (rc) rc.addEventListener('click', async () => {
-    GATE.status = await gateFetch('gate-status.json');
-    render(); toast('تم تحديث اللقطات');
-  });
-
-  const sim = $('#btnGateSim');
-  if (sim) sim.addEventListener('click', () => {
-    const ms = buildMembers().filter(m => m.phone);
-    const m = ms.length ? ms[Math.floor(Math.random() * ms.length)] : null;
-    const now = new Date();
-    const ev = {
-      id: 'sim-' + uid(), t: isoDate(now) + 'T' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds()),
-      gate: 'بوابة تجريبية', ip: 'sim',
-      card: m ? (m.memberNo || m.phone) : String(100000000 + Math.floor(Math.random() * 899999999)),
-      name: m ? m.name : 'Unknown', pid: '', door: '1', result: 'success'
-    };
-    GATE.events.unshift(ev);
-    processGateEvents([ev]);
-    renderGatesLive();
-    toast(m ? '🧪 حدث تجريبي — سيتم تسجيل حضور: ' + m.name : '🧪 حدث تجريبي (عضو غير مطابق)');
-  });
-
-  /* إعدادات الأجهزة */
-  const ta = $('#gateCfgText');
-  const loadCfg = async () => {
-    if (!ta) return;
-    const txt = await (async () => { try{
-      const r = await fetch('gate-config.json?ts=' + Date.now(), { cache:'no-store' });
-      return r.ok ? await r.text() : '';
-    }catch(e){ return ''; } })();
-    GATE.cfg = txt;
-    if (ta && document.activeElement !== ta) ta.value = txt;
-  };
-  if (ta) loadCfg();
-  const rl = $('#btnGateCfgReload');
-  if (rl) rl.addEventListener('click', () => { loadCfg(); toast('تمت إعادة التحميل'); });
-  const sv = $('#btnGateCfgSave');
-  if (sv) sv.addEventListener('click', async () => {
-    const txt = (ta && ta.value || '').trim();
-    try{ JSON.parse(txt); }
-    catch(e){ toast('الصيغة غير صحيحة — تأكد من JSON', 'err'); return; }
-    try{
-      const r = await fetch('save-config', {
-        method:'POST', headers:{ 'Content-Type':'application/json' }, body: txt
-      });
-      const j = await r.json();
-      if (j && j.ok){ GATE.cfg = txt; toast('تم حفظ الإعدادات ✅ الجسر يقرأها تلقائيًا'); }
-      else toast('فشل الحفظ: ' + (j && j.error || 'خطأ'), 'err');
-    }catch(e){ toast('تعذّر الحفظ — السيرفر المحلي غير متاح', 'err'); }
-  });
+AFTER.audit = function(){
+  const s=$('#auditSearch'); if(s) s.oninput=(e)=>{ UI.auditQuery=e.target.value; render(); const el=$('#auditSearch'); if(el){el.focus(); el.selectionStart=el.value.length;} };
+  const c=$('#clearAuditBtn'); if(c) c.onclick=()=>{ if(!confirm('مسح سجل التدقيق؟')) return; DB.audit=[]; saveDB(); render(); toast('تم مسح السجل'); };
 };
-
-/* =========================================================
-   المدفوعات
-========================================================= */
 PAGES.payments = function(){
   const m = UI.payMonth === 'all' ? null : UI.payMonth;
   const txs = monthTx(m).filter(t => txPaid(t) > 0 || Number(t.remaining) > 0);
@@ -2450,14 +2565,108 @@ PAGES.reports = function(){
           <div class="s-vl mono">${fmt(d[1])}</div></div>`).join('') || '<div class="mut">لا بيانات</div>'}
       </div>
     </div>
+  </div>
+
+  <div class="grid2">
+    <div class="panel">
+      <div class="panel-head"><h3>🏋️ أداء المدربين — ${periodLabel(m)}</h3></div>
+      <div class="panel-body">
+        ${(() => {
+          const map = new Map();
+          txs.forEach(t => {
+            const coach = (t.doneCoach || t.withCoach || t.rotation || '').trim();
+            if (!coach) return;
+            if (!map.has(coach)) map.set(coach, {name:coach, count:0, revenue:0, members:new Set()});
+            const d = map.get(coach); d.count++; d.revenue += (Number(t.amount)||0); d.members.add((t.name||'')+'|'+(t.phone||''));
+          });
+          const rows = Array.from(map.values()).sort((a,b)=>b.revenue-a.revenue).slice(0,10);
+          if (!rows.length) return '<div class="mut">لا توجد بيانات مدربين لهذا الشهر</div>';
+          return '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>المدرب</th><th class="num">اشتراكات</th><th class="num">أعضاء</th><th class="num">إيراد</th></tr></thead><tbody>'
+            + rows.map(r=>'<tr><td>'+esc(r.name)+'</td><td class="num">'+fmt(r.count)+'</td><td class="num">'+fmt(r.members.size)+'</td><td class="num">'+fmt(r.revenue)+'</td></tr>').join('') + '</tbody></table></div>';
+        })()}
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h3>🔁 الاحتفاظ / التجديد</h3></div>
+      <div class="panel-body">
+        ${(() => {
+          const all = buildMembers();
+          const active = all.filter(x=>x.status==='active').length;
+          const soonN = all.filter(x=>x.status==='soon').length;
+          const expired = all.filter(x=>x.status==='expired').length;
+          const renewed = all.filter(x=>x.txCount>1).length;
+          const rate = (active+expired)>0 ? Math.round((active/(active+expired))*100) : 0;
+          return '<div class="stat-row">'
+            + '<div class="stat-box"><div class="s-lb">نشط</div><div class="s-vl mono">'+fmt(active)+'</div></div>'
+            + '<div class="stat-box"><div class="s-lb">قريب الانتهاء</div><div class="s-vl mono">'+fmt(soonN)+'</div></div>'
+            + '<div class="stat-box"><div class="s-lb">منتهي</div><div class="s-vl mono">'+fmt(expired)+'</div></div>'
+            + '<div class="stat-box"><div class="s-lb">مجددون</div><div class="s-vl mono">'+fmt(renewed)+'</div></div>'
+            + '<div class="stat-box"><div class="s-lb">معدل الاحتفاظ</div><div class="s-vl mono">'+rate+'%</div></div>'
+            + '</div>';
+        })()}
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h3>🧮 إقفال يومي (Cash Close)</h3></div>
+    <div class="panel-body">
+      <div class="form-grid" style="margin-bottom:12px">
+        <label class="field"><span>تاريخ الإقفال</span><input type="date" id="closeDate" value="${UI.closeDate||todayISO()}"></label>
+        <label class="field"><span>النقدي الفعلي في الخزنة</span><input type="number" id="closeActualCash" min="0" step="1" placeholder="0"></label>
+        <label class="field full"><span>ملاحظة</span><input id="closeNote" placeholder="ملاحظة اختيارية"></label>
+      </div>
+      ${(() => {
+        const d = UI.closeDate || todayISO();
+        const dayTx = DB.transactions.filter(t => t.date === d);
+        const dayEx = DB.expenses.filter(e => e.date === d);
+        const cashIn = sum(dayTx, t=>t.cash) - sum(dayEx, e=>e.cash);
+        const visa = sum(dayTx,t=>t.visa) - sum(dayEx,e=>e.visa);
+        const insta = sum(dayTx,t=>t.instapay) - sum(dayEx,e=>e.instapay);
+        const voda = sum(dayTx,t=>t.vodafone) - sum(dayEx,e=>e.vodafone);
+        const total = cashIn + visa + insta + voda;
+        return '<div class="stat-row">'
+          + '<div class="stat-box"><div class="s-lb">صافي كاش اليوم</div><div class="s-vl mono">'+fmt(cashIn)+'</div></div>'
+          + '<div class="stat-box"><div class="s-lb">فيزا</div><div class="s-vl mono">'+fmt(visa)+'</div></div>'
+          + '<div class="stat-box"><div class="s-lb">انستا</div><div class="s-vl mono">'+fmt(insta)+'</div></div>'
+          + '<div class="stat-box"><div class="s-lb">فودافون</div><div class="s-vl mono">'+fmt(voda)+'</div></div>'
+          + '<div class="stat-box"><div class="s-lb">الإجمالي الصافي</div><div class="s-vl mono">'+fmt(total)+'</div></div>'
+          + '</div><div class="small mut" style="margin-top:8px">يتم الحساب من معاملات/مصروفات نفس التاريخ ('+esc(d)+').</div>';
+      })()}
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-accent" id="saveCashClose">حفظ الإقفال</button>
+      </div>
+      <div style="margin-top:14px">
+        <h4 style="margin:0 0 8px 0">آخر الإقفالات</h4>
+        <div class="tbl-wrap"><table class="tbl"><thead><tr><th>التاريخ</th><th>المستخدم</th><th class="num">المتوقع (كاش)</th><th class="num">الفعلي</th><th class="num">الفرق</th><th>ملاحظة</th></tr></thead><tbody>
+          ${(DB.cashCloses||[]).slice().sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))).slice(0,10).map(c=>'<tr><td>'+esc(c.date||'')+'</td><td>'+esc(c.user||'')+'</td><td class="num">'+fmt(c.expectedCash||0)+'</td><td class="num">'+fmt(c.actualCash||0)+'</td><td class="num" style="color:'+((Number(c.diff)||0)===0?'#7ef0a8':'#ff9d9d')+'">'+fmt(c.diff||0)+'</td><td>'+esc(c.note||'')+'</td></tr>').join('') || '<tr><td colspan="6" class="mut">لا توجد إقفالات بعد</td></tr>'}
+        </tbody></table></div>
+      </div>
+    </div>
   </div>`;
-};
+}
 
 AFTER.reports = function(){
   const m = $('#repMonth'); if (m) m.addEventListener('change', e => { UI.reportMonth = e.target.value; render(); });
   const p = $('#btnPrint'); if (p) p.addEventListener('click', () => window.print());
   const x = $('#btnExportRep'); if (x) x.addEventListener('click', exportReportCsv);
-};
+
+  const cd = $('#closeDate'); if (cd) cd.addEventListener('change', e => { UI.closeDate = e.target.value; render(); });
+  const saveClose = $('#saveCashClose');
+  if (saveClose) saveClose.addEventListener('click', () => {
+    const d = ($('#closeDate') && $('#closeDate').value) || todayISO();
+    const actual = Number($('#closeActualCash') && $('#closeActualCash').value) || 0;
+    const note = ($('#closeNote') && $('#closeNote').value.trim()) || '';
+    const dayTx = DB.transactions.filter(t => t.date === d);
+    const dayEx = DB.expenses.filter(e => e.date === d);
+    const expectedCash = sum(dayTx, t=>t.cash) - sum(dayEx, e=>e.cash);
+    const rec = { id: nextSeq('cashClose'), date:d, expectedCash, actualCash:actual, diff: actual-expectedCash, note, user: USER ? (USER.name||USER.username) : 'system', at:new Date().toISOString() };
+    if(!Array.isArray(DB.cashCloses)) DB.cashCloses=[];
+    DB.cashCloses.push(rec);
+    logAudit('add','cashClose', rec.id, d + ' diff=' + rec.diff);
+    saveDB(); render(); toast('تم حفظ الإقفال');
+  });
+}
 
 /* =========================================================
    المستخدمون والصلاحيات
@@ -2802,45 +3011,50 @@ function copyQrLink(text){
    الإعدادات
 ========================================================= */
 PAGES.settings = function(){
-  const s = DB.settings;
+  const s0 = DB.settings;
   return `
   <div class="grid2">
     <div class="panel">
       <div class="panel-head"><h3>⚙️ بيانات الجيم</h3></div>
       <div class="panel-body">
         <form id="settingsForm" class="form-grid">
-          <label class="field full"><span>اسم الجيم</span><input name="gymName" value="${esc(s.gymName)}"></label>
-          <label class="field"><span>التليفون</span><input name="phone" value="${esc(s.phone||'')}" dir="ltr"></label>
-          <label class="field"><span>العملة</span><input name="currency" value="${esc(s.currency)}"></label>
-          <label class="field full"><span>العنوان</span><input name="address" value="${esc(s.address||'')}" dir="rtl"></label>
+          <label class="field full"><span>اسم الجيم</span><input name="gymName" value="${esc(s0.gymName)}"></label>
+          <label class="field"><span>التليفون</span><input name="phone" value="${esc(s0.phone||'')}" dir="ltr"></label>
+          <label class="field"><span>العملة</span><input name="currency" value="${esc(s0.currency)}"></label>
+          <label class="field full"><span>العنوان</span><input name="address" value="${esc(s0.address||'')}" dir="rtl"></label>
           <label class="field"><span>مدة باقة الحصص (شهور)</span>
-            <input type="number" name="sessionMonths" min="1" max="24" value="${s.sessionMonths}"></label>
+            <input type="number" name="sessionMonths" min="1" max="24" value="${s0.sessionMonths}"></label>
           <label class="field"><span>تنبيه قبل الانتهاء بـ (يوم)</span>
-            <input type="number" name="expirySoonDays" min="1" max="120" value="${s.expirySoonDays}"></label>
-          <label class="field"><span>رقم الموسم</span><input type="number" name="seasonYear" value="${s.seasonYear}"></label>
+            <input type="number" name="expirySoonDays" min="1" max="120" value="${s0.expirySoonDays}"></label>
+          <label class="field"><span>رقم الموسم</span><input type="number" name="seasonYear" value="${s0.seasonYear}"></label>
+          <label class="field full"><span>قالب رسالة واتساب (متغيرات: {name} {gym} {status} {end} {due} {currency})</span>
+            <textarea name="whatsappTemplate" rows="3">${esc(s0.whatsappTemplate||'')}</textarea></label>
+          <label class="field full"><span>تذييل الإيصال</span><input name="receiptFooter" value="${esc(s0.receiptFooter||'')}"></label>
           <div class="full"><button type="button" class="btn btn-accent" id="saveSettings">💾 حفظ الإعدادات</button></div>
         </form>
       </div>
     </div>
 
     <div class="panel">
-      <div class="panel-head"><h3>💾 النسخ الاحتياطي والبيانات</h3></div>
+      <div class="panel-head"><h3>💾 النسخ الاحتياطي والاستيراد</h3></div>
       <div class="panel-body" style="display:flex;flex-direction:column;gap:12px">
-        <div class="notice">البيانات محفوظة محليًا على هذا الجهاز (LocalStorage).
-          خذ نسخة احتياطية بانتظام حتى لا تفقد أي تعديل.</div>
+        <div class="notice">البيانات محفوظة محليًا على هذا الجهاز. خذ نسخة احتياطية بانتظام. يمكنك الاستيراد من Excel/CSV أو من نسخة JSON.</div>
         <button class="btn btn-block btn-accent" id="btnInstallApp">📲 تثبيت التطبيق على الجهاز (هاتف / لابتوب)</button>
-        <button class="btn btn-block" id="btnBackup">⬇️ تصدير نسخة احتياطية (JSON)</button>
-        <label class="btn btn-block" style="cursor:pointer">⬆️ استيراد نسخة احتياطية
-          <input type="file" id="fileBackup" accept=".json" hidden></label>
-        <label class="btn btn-block" style="cursor:pointer">📥 استيراد ملف CSV للعملاء
-          <input type="file" id="fileCsv" accept=".csv" hidden></label>
+        <button class="btn btn-block" id="btnBackup">⬇️ تصدير نسخة احتياطية كاملة (JSON)</button>
+        <label class="btn btn-block" style="cursor:pointer">⬆️ استيراد نسخة احتياطية JSON (استبدال)
+          <input type="file" id="fileBackupReplace" accept=".json" hidden></label>
+        <label class="btn btn-block" style="cursor:pointer">🔀 استيراد نسخة احتياطية JSON (دمج)
+          <input type="file" id="fileBackupMerge" accept=".json" hidden></label>
+        <hr style="border-color:var(--line)">
+        <button class="btn btn-block" id="btnImportExcel">📥 استيراد Excel / CSV (أعضاء / معاملات / مصروفات)</button>
+        <div class="small mut">يدعم .xlsx و .csv. سيُطلب منك اختيار نوع البيانات وطريقة التطبيق (دمج/استبدال) ومعاينة قبل الحفظ.</div>
         <hr style="border-color:var(--line)">
         <button class="btn btn-danger btn-block" id="btnReset">⚠️ إعادة تعيين كل البيانات</button>
         <div class="stat-row">
+          <div class="stat-box"><div class="s-lb">الأعضاء (ملفات)</div><div class="s-vl mono">${fmt((DB.members||[]).length)}</div></div>
           <div class="stat-box"><div class="s-lb">الاشتراكات</div><div class="s-vl mono">${fmt(DB.transactions.length)}</div></div>
           <div class="stat-box"><div class="s-lb">المصروفات</div><div class="s-vl mono">${fmt(DB.expenses.length)}</div></div>
-          <div class="stat-box"><div class="s-lb">الحضور</div><div class="s-vl mono">${fmt(DB.attendance.length)}</div></div>
-          <div class="stat-box"><div class="s-lb">المستخدمون</div><div class="s-vl mono">${fmt(DB.users.length)}</div></div>
+          <div class="stat-box"><div class="s-lb">الباقات</div><div class="s-vl mono">${fmt((DB.plans||[]).length)}</div></div>
         </div>
       </div>
     </div>
@@ -2869,10 +3083,8 @@ PAGES.settings = function(){
   <div class="panel">
     <div class="panel-head"><h3>ℹ️ عن النظام</h3></div>
     <div class="panel-body small mut" style="line-height:2">
-      نظام إدارة الجيم — نسخة 1.0 · يشمل: لوحة تحكم، أعضاء، اشتراكات، حضور، مدربون وأقسام، مدفوعات، مصروفات،
-      تقارير، مستخدمون وصلاحيات، إعدادات.<br>
-      بيانات الأعضاء مُستوردة من ملف <b>Gym_October_Sales_Final.xlsx</b> (مبيعات شهر 10 و11 و12)
-      بعد مطابقة إجمالياتها مع ملخص الشيت في الأرقام الثلاثة.
+      نظام إدارة الجيم — نسخة مطوّرة · يشمل: لوحة تحكم، أعضاء، باقات، اشتراكات، حضور، بوابات، مدربين، مستحقات، مدفوعات، مصروفات، تقارير، مستخدمون، سجل تدقيق، إعدادات.<br>
+      يدعم النسخ الاحتياطي/الاستعادة (JSON) واستيراد Excel/CSV.
     </div>
   </div>`;
 };
@@ -2904,15 +3116,14 @@ AFTER.settings = function(){
     DB.settings.sessionMonths = Number(f.sessionMonths.value)||3;
     DB.settings.expirySoonDays = Number(f.expirySoonDays.value)||15;
     DB.settings.seasonYear = Number(f.seasonYear.value)||2026;
+    DB.settings.whatsappTemplate = f.whatsappTemplate.value.trim();
+    DB.settings.receiptFooter = f.receiptFooter.value.trim();
     saveDB();
     $('#gymName').textContent = DB.settings.gymName;
     renderNav(); toast('تم حفظ الإعدادات');
   });
 
-  $('#btnBackup').addEventListener('click', () => {
-    download('gym-backup-' + todayISO() + '.json', JSON.stringify(DB), 'application/json');
-    toast('تم تصدير النسخة الاحتياطية');
-  });
+  $('#btnBackup').addEventListener('click', () => exportFullBackup());
 
   const ib = $('#btnInstallApp');
   if (ib) ib.addEventListener('click', async () => {
@@ -2931,28 +3142,24 @@ AFTER.settings = function(){
     }
   });
 
-  $('#fileBackup').addEventListener('change', e => {
-    const f = e.target.files[0]; if (!f) return;
-    const rd = new FileReader();
-    rd.onload = () => {
+  const wireBackup = (id, mode) => {
+    const el = $(id); if (!el) return;
+    el.addEventListener('change', async e => {
+      const f = e.target.files[0]; if (!f) return;
       try{
-        const db = JSON.parse(rd.result);
-        if (!db.users || !db.transactions) throw new Error('bad');
-        if (!confirm('استبدال كل البيانات الحالية بالنسخة المستوردة؟')) return;
-        DB = db; saveDB(); $('#gymName').textContent = DB.settings.gymName;
+        if (mode === 'replace' && !confirm('استبدال كل البيانات الحالية بالنسخة المستوردة؟')) { e.target.value=''; return; }
+        await importFullBackup(f, mode);
+        $('#gymName').textContent = DB.settings.gymName;
         renderNav(); render(); toast('تم استيراد النسخة الاحتياطية');
-      }catch(err){ toast('ملف غير صالح', 'err'); }
-    };
-    rd.readAsText(f, 'utf-8');
-  });
+      }catch(err){ console.error(err); toast(err.message || 'ملف غير صالح', 'err'); }
+      e.target.value = '';
+    });
+  };
+  wireBackup('#fileBackupReplace','replace');
+  wireBackup('#fileBackupMerge','merge');
 
-  $('#fileCsv').addEventListener('change', e => {
-    const f = e.target.files[0]; if (!f) return;
-    const rd = new FileReader();
-    rd.onload = () => { importCsvText(rd.result); };
-    rd.readAsText(f, 'utf-8');
-    e.target.value = '';
-  });
+  const imp = $('#btnImportExcel');
+  if (imp) imp.addEventListener('click', openImportWizard);
 
   $('#btnReset').addEventListener('click', () => {
     if (!confirm('سيتم حذف كل البيانات وإعادة النظام كما كان. متأكد؟')) return;
@@ -2962,342 +3169,269 @@ AFTER.settings = function(){
   });
 };
 
-/* =========================================================
-   CSV / Backup utilities
-========================================================= */
-function download(filename, text, mime){
-  const blob = new Blob(['\ufeff' + text], { type: (mime||'text/plain') + ';charset=utf-8' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = filename;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
-}
-function csvCell(v){
-  const s = String(v == null ? '' : v);
-  return /[",\n]/.test(s) ? '"' + s.replace(/"/g,'""') + '"' : s;
-}
-function toCsv(rows){ return rows.map(r => r.map(csvCell).join(',')).join('\r\n'); }
 
-function exportMembersExcel(){
-  try {
-    if (!window.XLSX) { toast('مكتبة Excel غير متوفرة', 'err'); return; }
-    const data = buildMembers().map(m => ({
-      'الاسم': m.name,
-      'التليفون': m.phone,
-      'رقم العضوية': m.memberNo,
-      'الأقسام': m.types.join(' | '),
-      'عدد الاشتراكات': m.txCount,
-      'الإجمالي': m.total,
-      'المدفوع': m.paid,
-      'المتبقي': m.due,
-      'أول اشتراك': m.joinDate,
-      'آخر اشتراك': m.lastDate,
-      'تاريخ الانتهاء': m.endDate,
-      'الحالة': STATUS_META[m.status].label
-    }));
-    const ws = XLSX.utils.json_to_sheet(data);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "الأعضاء");
-    XLSX.writeFile(wb, 'members-' + todayISO() + '.xlsx');
-    toast('تم تصدير الأعضاء Excel بنجاح');
-  } catch(e){ console.error(e); toast('خطأ في التصدير', 'err'); }
-}
-
-function exportTxExcel(){
-  try {
-    if (!window.XLSX) { toast('مكتبة Excel غير متوفرة', 'err'); return; }
-    const data = monthTx(UI.txMonth === 'all' ? null : UI.txMonth).map(t => ({
-      'التاريخ': t.date,
-      'الاسم': t.name,
-      'التليفون': t.phone,
-      'الباقة': t.duration,
-      'النوع': t.type,
-      'الخصم': t.discount,
-      'المبلغ': t.amount,
-      'كاش': t.cash,
-      'فيزا': t.visa,
-      'انستا باي': t.instapay,
-      'فودافون كاش': t.vodafone,
-      'المتبقي': t.remaining,
-      'الانتهاء': txEnd(t),
-      'الشهر': periodLabel(periodOf(t)),
-      'حساب البيع': t.accountSales,
-      'الكوتش': t.doneCoach,
-      'ملاحظات': t.note
-    }));
-    const ws = XLSX.utils.json_to_sheet(data);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "الاشتراكات");
-    XLSX.writeFile(wb, 'subscriptions-' + todayISO() + '.xlsx');
-    toast('تم تصدير الاشتراكات Excel بنجاح');
-  } catch(e){ console.error(e); toast('خطأ في التصدير', 'err'); }
-}
-
-function printReceipt(tx){
-  const w = window.open('', '_blank', 'width=400,height=600');
-  if (!w) { toast('تم حظر النافذة المنبثقة', 'err'); return; }
-  w.document.write(`
-    <html dir="rtl" lang="ar">
-    <head>
-      <meta charset="utf-8">
-      <title>إيصال استلام - ${esc(DB.settings.gymName || 'GYM')}</title>
-      <style>
-        body { font-family: Tahoma, Arial, sans-serif; padding: 20px; color: #111; max-width: 320px; margin: auto; }
-        .head { text-align: center; border-bottom: 2px dashed #333; padding-bottom: 10px; margin-bottom: 15px; }
-        .row { display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 14px; }
-        .total { border-top: 1px solid #333; margin-top: 10px; padding-top: 10px; font-weight: bold; font-size: 16px; }
-        .footer { text-align: center; margin-top: 25px; font-size: 12px; color: #666; }
-      </style>
-    </head>
-    <body>
-      <div class="head">
-        <h2>${esc(DB.settings.gymName || 'نظام الجيم')}</h2>
-        <div>إيصال سداد اشتراك</div>
+function openMemberProfileModal(key){
+  const m = key ? buildMembers().find(x=>x.key===key) : null;
+  const p = key ? (memberProfile(key) || {}) : {};
+  const name = (p.name || m?.name || '');
+  const phone = (p.phone || m?.phone || '');
+  openModal(key ? 'تعديل ملف العضو' : 'إضافة ملف عضو', `
+    <form id="modalForm">
+      <div class="form-grid">
+        <label class="field"><span>الاسم *</span><input id="mpName" value="${esc(name)}" required></label>
+        <label class="field"><span>الهاتف</span><input id="mpPhone" value="${esc(phone)}" dir="ltr"></label>
+        <label class="field"><span>رقم العضوية</span><input id="mpNo" value="${esc(p.memberNo||m?.memberNo||'')}"></label>
+        <label class="field"><span>الرقم القومي</span><input id="mpNid" value="${esc(p.nationalId||'')}"></label>
+        <label class="field"><span>هاتف بديل</span><input id="mpAlt" value="${esc(p.altPhone||'')}"></label>
+        <label class="field"><span>جهة الطوارئ</span><input id="mpEmg" value="${esc(p.emergencyContact||'')}"></label>
+        <label class="field"><span>تاريخ الميلاد</span><input id="mpBirth" type="date" value="${esc((p.birthDate||'').slice(0,10))}"></label>
+        <label class="field"><span>رقم الكارت / البصمة</span><input id="mpCard" value="${esc(p.cardId||'')}"></label>
+        <label class="field"><span>رصيد الحصص (فارغ = غير متتبع)</span><input id="mpSessionBalance" type="number" min="0" step="1" value="${p.sessionBalance===undefined||p.sessionBalance===null||p.sessionBalance===''?'':esc(String(p.sessionBalance))}"></label>
+        <label class="field full"><span>ملاحظات صحية</span><textarea id="mpHealth" rows="2">${esc(p.healthNotes||'')}</textarea></label>
+        <label class="field full"><span>ملاحظات</span><textarea id="mpNotes" rows="2">${esc(p.notes||'')}</textarea></label>
+        <label class="field full"><span>صورة (اختياري)</span><input id="mpPhoto" type="file" accept="image/*">
+          ${p.photo?'<div class="small mut" style="margin-top:6px">توجد صورة محفوظة (ارفع صورة جديدة للاستبدال)</div>':''}
+        </label>
       </div>
-      <div class="row"><span>التاريخ:</span> <b>${esc(tx.date)}</b></div>
-      <div class="row"><span>العضو:</span> <b>${esc(tx.name)}</b></div>
-      <div class="row"><span>الباقة:</span> <b>${esc(tx.duration)}</b></div>
-      <div class="row"><span>النوع:</span> <b>${esc(tx.type)}</b></div>
-      <div class="row"><span>إجمالي المبلغ:</span> <b>${fmt(tx.amount)}</b></div>
-      <div class="row"><span>المدفوع:</span> <b>${fmt(txPaid(tx))}</b></div>
-      <div class="row"><span>المتبقي:</span> <b>${fmt(tx.remaining)}</b></div>
-      <div class="total row"><span>المجموع الصافي:</span> <span>${fmt(txPaid(tx))} ${DB.settings.currency}</span></div>
-      <div class="footer">شكراً لانضمامك إلينا!<br>نتمنى لك تمريناً موفقاً 🏋️</div>
-      <script>window.print(); setTimeout(() => window.close(), 1000);<\/script>
-    </body>
-    </html>
-  `);
-  w.document.close();
+      <div class="form-actions" style="margin-top:14px;display:flex;gap:8px;justify-content:flex-start;">
+        <button type="submit" class="btn btn-accent">حفظ</button>
+        <button type="button" class="btn btn-ghost" id="mpCancel">إلغاء</button>
+      </div>
+    </form>`, '', async () => {
+      const nm = $('#mpName').value.trim();
+      if (!nm){ toast('الاسم مطلوب','err'); return; }
+      const ph = $('#mpPhone').value.trim();
+      const k = key || (normName(nm).toLowerCase() + '|' + normPhone(ph));
+      let photo = p.photo || '';
+      const file = $('#mpPhoto').files && $('#mpPhoto').files[0];
+      if (file){
+        photo = await new Promise((res,rej)=>{ const rd=new FileReader(); rd.onload=()=>res(String(rd.result||'')); rd.onerror=()=>rej(new Error('تعذر قراءة الصورة')); rd.readAsDataURL(file); });
+      }
+      const rec = {
+        id: p.id || nextSeq('member'),
+        key: k,
+        name: nm, phone: ph,
+        memberNo: $('#mpNo').value.trim(),
+        nationalId: $('#mpNid').value.trim(),
+        altPhone: $('#mpAlt').value.trim(),
+        emergencyContact: $('#mpEmg').value.trim(),
+        birthDate: $('#mpBirth').value || '',
+        cardId: $('#mpCard').value.trim(),
+        healthNotes: $('#mpHealth').value.trim(),
+        notes: $('#mpNotes').value.trim(),
+        sessionBalance: ($('#mpSessionBalance').value === '' ? '' : Math.max(0, Math.round(Number($('#mpSessionBalance').value)||0))),
+        photo,
+        createdAt: p.createdAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+      const existing = (DB.members||[]).find(x=>x.key===k);
+      if (existing) { Object.assign(existing, rec); logAudit('edit','member',k,nm); }
+      else { if(!Array.isArray(DB.members)) DB.members=[]; DB.members.push(rec); logAudit('add','member',k,nm); }
+      saveDB(); closeModal(); render(); toast('تم حفظ ملف العضو');
+    });
+  setTimeout(()=>{ const c=$('#mpCancel'); if(c) c.onclick=closeModal; },0);
+}
+function openImportWizard(){
+  openModal('استيراد Excel / CSV', `
+    <form id="modalForm">
+      <div class="form-grid">
+        <label class="field full"><span>الملف (.xlsx أو .csv)</span><input type="file" id="impFile" accept=".xlsx,.xls,.csv" required></label>
+        <label class="field"><span>نوع البيانات</span>
+          <select id="impTarget">
+            <option value="members">أعضاء (ملفات أعضاء)</option>
+            <option value="transactions">معاملات / اشتراكات (transactions)</option>
+            <option value="expenses">مصروفات (expenses)</option>
+          </select>
+        </label>
+        <label class="field"><span>طريقة التطبيق</span>
+          <select id="impMode">
+            <option value="merge">دمج (إضافة/تحديث)</option>
+            <option value="replace">استبدال البيانات لهذا النوع</option>
+          </select>
+        </label>
+      </div>
+      <div class="notice" style="margin-top:10px">
+        <b>الأعمدة المدعومة للأعضاء:</b> name/الاسم، phone/التليفون، memberNo/رقم العضوية، nationalId/الرقم القومي، birthDate/تاريخ الميلاد، cardId/رقم الكارت، altPhone، emergencyContact، healthNotes، notes.<br>
+        <b>للمعاملات:</b> name, phone, amount, cash, visa, instapay, vodafone, remaining, date, endDate, type, duration, memberId, sessions, discount, note.<br>
+        <b>للمصروفات:</b> desc/الوصف, amount/cash..., date, month, year, note.
+      </div>
+      <div id="impPreview" class="small mut" style="margin-top:10px"></div>
+      <div class="form-actions" style="margin-top:14px;display:flex;gap:8px;justify-content:flex-start;">
+        <button type="button" class="btn" id="impPreviewBtn">معاينة</button>
+        <button type="submit" class="btn btn-accent">تنفيذ الاستيراد</button>
+        <button type="button" class="btn btn-ghost" id="impCancel">إلغاء</button>
+      </div>
+    </form>`, '', async () => {
+      await runImport(false);
+    });
+  setTimeout(()=>{
+    const c=$('#impCancel'); if(c) c.onclick=closeModal;
+    const p=$('#impPreviewBtn'); if(p) p.onclick=()=>runImport(true);
+  },0);
 }
 
-const CSV_HEADERS = {
-  memberId:0, name:1, amount:2, duration:3, date:4, type:5, phone:6, discount:7, note:8,
-  accountSales:9, doneCoach:10, withCoach:11, rotation:12, feedback:13,
-  cash:14, visa:15, instapay:16, vodafone:17, remaining:18
-};
-
-function splitCsvLine(line){
-  const out = []; let cur = '', inQ = false;
-  for (let i = 0; i < line.length; i++){
-    const ch = line[i];
-    if (inQ){
-      if (ch === '"'){ if (line[i+1] === '"'){ cur += '"'; i++; } else inQ = false; }
-      else cur += ch;
-    } else {
-      if (ch === '"') inQ = true;
-      else if (ch === ','){ out.push(cur); cur = ''; }
-      else cur += ch;
-    }
+async function readImportRows(file){
+  const name = (file.name||'').toLowerCase();
+  if (name.endsWith('.csv')){
+    const text = await file.text();
+    return parseCsvRows(text);
   }
-  out.push(cur);
-  return out;
+  // xlsx
+  const buf = await file.arrayBuffer();
+  if (!window.XLSX) throw new Error('مكتبة Excel غير محملة. تأكد من الاتصال بالإنترنت أو استخدم CSV.');
+  const wb = XLSX.read(buf, {type:'array', cellDates:true});
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  return XLSX.utils.sheet_to_json(ws, {defval:''});
 }
-function parseDateLoose(s){
-  s = String(s||'').trim();
-  if (!s) return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
-  if (m) return m[3] + '-' + pad(m[2]) + '-' + pad(m[1]);
-  const n = Number(s);
-  if (n > 20000 && n < 80000){
-    const d = new Date(Date.UTC(1899, 11, 30) + n * 86400000);
-    return d.getUTCFullYear() + '-' + pad(d.getUTCMonth()+1) + '-' + pad(d.getUTCDate());
+
+function parseCsvRows(text){
+  // simple CSV parser
+  const lines = String(text||'').replace(/\r\n/g,'\n').replace(/\r/g,'\n').split('\n').filter(l=>l.trim().length);
+  if (!lines.length) return [];
+  const parseLine = (line) => {
+    const out=[]; let cur=''; let q=false;
+    for (let i=0;i<line.length;i++){
+      const ch=line[i];
+      if (q){ if (ch==='"' && line[i+1]==='"'){ cur+='"'; i++; } else if (ch==='"'){ q=false; } else cur+=ch; }
+      else { if (ch==='"') q=true; else if (ch===','){ out.push(cur); cur=''; } else cur+=ch; }
+    }
+    out.push(cur); return out;
+  };
+  const headers = parseLine(lines[0]).map(h=>h.trim());
+  return lines.slice(1).map(line => {
+    const cols = parseLine(line);
+    const o={}; headers.forEach((h,i)=>{ o[h]=cols[i]??''; }); return o;
+  });
+}
+
+function pick(row, keys){
+  for (const k of keys){ if (row[k] !== undefined && row[k] !== '') return row[k]; }
+  // case-insensitive / trimmed match
+  const map = {};
+  Object.keys(row).forEach(rk => { map[String(rk).trim().toLowerCase()] = row[rk]; });
+  for (const k of keys){ const v = map[String(k).trim().toLowerCase()]; if (v !== undefined && v !== '') return v; }
+  return '';
+}
+function toNum(v){ if (v===null||v===undefined||v==='') return 0; const n = Number(String(v).replace(/[^0-9.-]/g,'')); return isFinite(n)?n:0; }
+function toDateStr(v){
+  if (!v) return '';
+  if (v instanceof Date && !isNaN(v)) return v.toISOString().slice(0,10);
+  const s = String(v).trim();
+  if (/^d{4}-d{2}-d{2}/.test(s)) return s.slice(0,10);
+  const m = s.match(/^(d{1,2})[/-](d{1,2})[/-](d{4})$/);
+  if (m) return m[3] + '-' + String(m[2]).padStart(2,'0') + '-' + String(m[1]).padStart(2,'0');
+  const d = new Date(s); if (!isNaN(d)) return d.toISOString().slice(0,10);
+  return '';
+}
+
+async function runImport(previewOnly){
+  const fileEl = $('#impFile');
+  const f = fileEl && fileEl.files && fileEl.files[0];
+  if (!f){ toast('اختر ملفًا أولاً','err'); return; }
+  const target = $('#impTarget').value;
+  const mode = $('#impMode').value;
+  try{
+    const rows = await readImportRows(f);
+    if (!rows.length){ toast('الملف فارغ أو لا يمكن قراءته','err'); return; }
+    const normalized = rows.map(r => normalizeImportRow(r, target)).filter(Boolean);
+    $('#impPreview').innerHTML = '<div class="notice">تم قراءة <b>'+rows.length+'</b> صف — صالح للاستيراد: <b>'+normalized.length+'</b> ('+esc(target)+')</div>'
+      + '<div style="max-height:180px;overflow:auto;margin-top:8px"><table class="tbl"><thead><tr>'
+      + Object.keys(normalized[0]||{}).slice(0,8).map(k=>'<th>'+esc(k)+'</th>').join('') + '</tr></thead><tbody>'
+      + normalized.slice(0,5).map(r=>'<tr>'+Object.keys(normalized[0]||{}).slice(0,8).map(k=>'<td>'+esc(String(r[k]??''))+'</td>').join('')+'</tr>').join('')
+      + '</tbody></table></div>';
+    if (previewOnly) return;
+    if (!confirm('سيتم استيراد '+normalized.length+' سجل إلى '+target+' ('+(mode==='replace'?'استبدال':'دمج')+'). متابعة؟')) return;
+    applyImport(normalized, target, mode);
+    closeModal(); render(); toast('تم الاستيراد بنجاح ('+normalized.length+')');
+  }catch(err){ console.error(err); toast(err.message||'فشل الاستيراد','err'); }
+}
+
+function normalizeImportRow(r, target){
+  if (target === 'members'){
+    const name = String(pick(r,['name','الاسم','اسم العضو','اسم','memberName'])||'').trim();
+    const phone = String(pick(r,['phone','التليفون','الهاتف','موبايل','mobile','رقم الهاتف'])||'').trim();
+    if (!name && !phone) return null;
+    const key = (normName(name).toLowerCase() + '|' + normPhone(phone));
+    return {
+      key: key !== '|' ? key : uidp('mem'),
+      name, phone,
+      memberNo: String(pick(r,['memberNo','رقم العضوية','كود','code','id'])||'').trim(),
+      nationalId: String(pick(r,['nationalId','الرقم القومي','قم قومي'])||'').trim(),
+      altPhone: String(pick(r,['altPhone','هاتف بديل','تليفون بديل'])||'').trim(),
+      emergencyContact: String(pick(r,['emergencyContact','جهة طوارئ','طوارئ'])||'').trim(),
+      healthNotes: String(pick(r,['healthNotes','ملاحظات صحية','صحة'])||'').trim(),
+      birthDate: toDateStr(pick(r,['birthDate','تاريخ الميلاد','ميلاد'])),
+      cardId: String(pick(r,['cardId','رقم الكارت','كارت','fingerprint'])||'').trim(),
+      notes: String(pick(r,['notes','ملاحظات','note'])||'').trim(),
+      statusManual: String(pick(r,['statusManual','حالة يدوية'])||'').trim(),
+      updatedAt: new Date().toISOString()
+    };
+  }
+  if (target === 'transactions'){
+    const name = String(pick(r,['name','الاسم','اسم العضو','member','memberName'])||'').trim();
+    if (!name) return null;
+    return {
+      id: pick(r,['id','ID']) || undefined,
+      memberId: String(pick(r,['memberId','memberNo','رقم العضوية','كود'])||'').trim(),
+      name,
+      phone: String(pick(r,['phone','التليفون','الهاتف','mobile'])||'').trim(),
+      type: String(pick(r,['type','النوع','نوع الاشتراك'])||'').trim(),
+      duration: String(pick(r,['duration','المدة','الباقة'])||'').trim(),
+      sessions: toNum(pick(r,['sessions','الحصص','عدد الحصص'])),
+      amount: toNum(pick(r,['amount','الإجمالي','السعر','total'])),
+      cash: toNum(pick(r,['cash','كاش','نقدي'])),
+      visa: toNum(pick(r,['visa','فيزا'])),
+      instapay: toNum(pick(r,['instapay','انستا','انستاباي'])),
+      vodafone: toNum(pick(r,['vodafone','فودافون','محفظة'])),
+      remaining: toNum(pick(r,['remaining','المتبقي','باقي','due'])),
+      discount: String(pick(r,['discount','خصم'])||'').trim(),
+      date: toDateStr(pick(r,['date','التاريخ','تاريخ البدء','startDate'])),
+      endDate: toDateStr(pick(r,['endDate','تاريخ الانتهاء','انتهاء'])),
+      note: String(pick(r,['note','ملاحظات','notes'])||'').trim()
+    };
+  }
+  if (target === 'expenses'){
+    const desc = String(pick(r,['desc','description','الوصف','بيان','المصروف'])||'').trim();
+    if (!desc) return null;
+    const date = toDateStr(pick(r,['date','التاريخ']));
+    return {
+      id: pick(r,['id','ID']) || undefined,
+      desc,
+      cash: toNum(pick(r,['cash','كاش','amount','المبلغ','قيمة'])),
+      visa: toNum(pick(r,['visa','فيزا'])),
+      instapay: toNum(pick(r,['instapay','انستا'])),
+      vodafone: toNum(pick(r,['vodafone','فودافون'])),
+      date,
+      month: date ? Number(date.slice(5,7)) : toNum(pick(r,['month','الشهر'])),
+      year: date ? Number(date.slice(0,4)) : toNum(pick(r,['year','السنة'])),
+      note: String(pick(r,['note','ملاحظات'])||'').trim()
+    };
   }
   return null;
 }
 
-function importCsv(){ pickCsvFile(); }
-function pickCsvFile(){
-  const inp = document.createElement('input');
-  inp.type = 'file'; inp.accept = '.csv,text/csv';
-  inp.onchange = () => {
-    const f = inp.files[0]; if (!f) return;
-    const rd = new FileReader();
-    rd.onload = () => importCsvText(rd.result);
-    rd.readAsText(f, 'utf-8');
-  };
-  inp.click();
-}
-
-function importCsvText(text){
-  const lines = String(text).replace(/\r/g,'').split('\n').filter(l => l.trim().length);
-  if (!lines.length){ toast('الملف فارغ', 'err'); return; }
-  let start = 0;
-  const first = splitCsvLine(lines[0]);
-  if (String(first[0]||'').replace(/\s/g,'').toUpperCase() === 'ID' || String(first[1]||'').indexOf('الاسم') >= 0) start = 1;
-
-  let added = 0;
-  for (let i = start; i < lines.length; i++){
-    const c = splitCsvLine(lines[i]);
-    const name = String(c[CSV_HEADERS.name]||'').trim();
-    const dateRaw = String(c[CSV_HEADERS.date]||'').trim();
-    if (!name || !dateRaw) continue;
-    if (name === 'الاسم') continue;
-    const num = k => { const v = Number(String(c[k]||'').replace(/[^\d.\-]/g,'')); return isNaN(v) ? 0 : v; };
-    const date = parseDateLoose(dateRaw);
-    if (!date) continue;
-    const dur = String(c[CSV_HEADERS.duration]||'').trim();
-    const months = getMonthsFrom(dur);
-    const rec = {
-      id: uid() + i, month: Number(String(date).split('-')[1]) || 12,
-      year: Number(String(date).split('-')[0]) || null,
-      memberId: String(c[CSV_HEADERS.memberId]||'').trim(), name: normName(name),
-      amount: num(CSV_HEADERS.amount), duration: dur, date: date,
-      endDate: months != null ? addMonths(date, months) : null,
-      months: months, sessions: 0,
-      type: String(c[CSV_HEADERS.type]||'').trim(), phone: normPhone(c[CSV_HEADERS.phone]),
-      discount: String(c[CSV_HEADERS.discount]||'').trim(), note: String(c[CSV_HEADERS.note]||'').trim(),
-      accountSales: String(c[CSV_HEADERS.accountSales]||'').trim(),
-      doneCoach: String(c[CSV_HEADERS.doneCoach]||'').trim(),
-      withCoach: String(c[CSV_HEADERS.withCoach]||'').trim(),
-      rotation: String(c[CSV_HEADERS.rotation]||'').trim(),
-      feedback: String(c[CSV_HEADERS.feedback]||'').trim(),
-      cash: num(CSV_HEADERS.cash), visa: num(CSV_HEADERS.visa),
-      instapay: num(CSV_HEADERS.instapay), vodafone: num(CSV_HEADERS.vodafone),
-      remaining: num(CSV_HEADERS.remaining)
-    };
-    if (DB.transactions.some(x => x.name === rec.name && x.phone === rec.phone && x.date === rec.date && x.duration === rec.duration)) continue;
-    DB.transactions.push(rec);
-    added++;
+function applyImport(rows, target, mode){
+  if (target === 'members'){
+    if (!Array.isArray(DB.members)) DB.members = [];
+    if (mode === 'replace') DB.members = [];
+    const byKey = new Map(DB.members.map(m => [m.key, m]));
+    rows.forEach(r => {
+      const ex = byKey.get(r.key);
+      if (ex) Object.assign(ex, r);
+      else { r.id = r.id || nextSeq('member'); r.createdAt = new Date().toISOString(); DB.members.push(r); byKey.set(r.key, r); }
+    });
+    logAudit('import','members','', (mode==='replace'?'استبدال':'دمج') + ' ' + rows.length + ' سجل');
+  } else if (target === 'transactions'){
+    if (mode === 'replace') DB.transactions = [];
+    rows.forEach(r => { if (!r.id) r.id = nextSeq('tx'); DB.transactions.push(r); });
+    logAudit('import','transactions','', (mode==='replace'?'استبدال':'دمج') + ' ' + rows.length + ' سجل');
+  } else if (target === 'expenses'){
+    if (mode === 'replace') DB.expenses = [];
+    rows.forEach(r => { if (!r.id) r.id = nextSeq('ex'); DB.expenses.push(r); });
+    logAudit('import','expenses','', (mode==='replace'?'استبدال':'دمج') + ' ' + rows.length + ' سجل');
   }
-  if (added){
-    saveDB(); render(); renderNav();
-    toast('تم استيراد ' + fmt(added) + ' سجل بنجاح');
-  } else {
-    toast('لم يتم العثور على سجلات جديدة', 'warn');
-  }
+  bumpDataRev(); saveDB();
 }
-
-/* =========================================================
-   الباركود + كارت العضوية
-========================================================= */
-const CODE39 = {
-  '0':'nnnwwnwnn','1':'wnnwnnnnw','2':'nnwwnnnnw','3':'wnwwnnnnn','4':'nnnwwnnnw',
-  '5':'wnnwwnnnn','6':'nnwwwnnnn','7':'nnnwnnwnw','8':'wnnwnnwnn','9':'nnwwnnwnn',
-  'A':'wnnnnwnnw','B':'nnwnnwnnw','C':'wnwnnwnnn','D':'nnnnwwnnw','E':'wnnnwwnnn',
-  'F':'nnwnwwnnn','G':'nnnnnwwnw','H':'wnnnnwwnn','I':'nnwnnwwnn','J':'nnnnwwwnn',
-  'K':'wnnnnnnww','L':'nnwnnnnww','M':'wnwnnnnwn','N':'nnnnwnnww','O':'wnnnwnnwn',
-  'P':'nnwnwnnwn','Q':'nnnnnnwww','R':'wnnnnnwwn','S':'nnwnnnwwn','T':'nnnnwnwwn',
-  'U':'wwnnnnnnw','V':'nwwnnnnnw','W':'wwwnnnnnn','X':'nwnnwnnnw','Y':'wwnnwnnnn',
-  'Z':'nwwnwnnnn','-':'nwnnnnwnw','.':'wwnnnnwnn',' ':'nwwnnnwnn','*':'nwnnwnwnn',
-  '$':'nwnwnwnnn','/':'nwnwnnnwn','+':'nwnnnwnwn','%':'nnnwnwnwn'
-};
-/* باركود Code39 على شكل SVG (يعمل على كل الأجهزة بدون إنترنت) */
-function barcodeSvg(text, opt){
-  opt = opt || {};
-  const unit = opt.unit || 2, h = opt.height || 64;
-  let data = String(text || '').toUpperCase().replace(/[^0-9A-Z\-. $/+%]/g, '');
-  if (!data) data = '0';
-  data = '*' + data + '*';
-  let x = 0, rects = '';
-  for (let i = 0; i < data.length; i++){
-    const pat = CODE39[data[i]] || CODE39['-'];
-    for (let j = 0; j < 9; j++){
-      const w = pat[j] === 'w' ? unit * 3 : unit;
-      if (j % 2 === 0) rects += '<rect x="' + x + '" y="0" width="' + w + '" height="' + h + '" fill="#0b1220"/>';
-      x += w;
-    }
-    if (i < data.length - 1) x += unit; /* فاصل بين الحروف */
-  }
-  const w = x + unit;
-  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + w + ' ' + h + '" ' +
-         'width="' + Math.min(w, opt.maxW || 420) + '" height="' + h + '" ' +
-         'preserveAspectRatio="xMidYMid meet" role="img" aria-label="barcode">' + rects + '</svg>';
-}
-function memberBarcodeValue(m){
-  return String(m.memberNo || m.phone || m.name || '').trim().toUpperCase();
-}
-function memberCardHtml(m){
-  const s = DB.settings;
-  return `
-  <div class="mcard">
-    <div class="mc-head">
-      <div>
-        <div class="mc-gym">${esc(s.gymName)}</div>
-        <div class="mc-sub">كارت عضوية · Member Card</div>
-      </div>
-      <div class="mc-logo">🏋️</div>
-    </div>
-    <div class="mc-body">
-      <div class="mc-avatar">${esc((m.name||'?').charAt(0))}</div>
-      <div class="mc-info">
-        <div class="mc-name">${esc(m.name)}</div>
-        <div class="mc-line"><span>رقم العضوية</span><b class="mono">${esc(m.memberNo || '—')}</b></div>
-        <div class="mc-line"><span>التليفون</span><b class="mono" dir="ltr">${esc(m.phone || '—')}</b></div>
-        <div class="mc-line"><span>تاريخ الانتهاء</span><b>${m.endDate ? fmtDate(m.endDate) : '—'}</b></div>
-        <div class="mc-line"><span>الحالة</span><span class="badge ${STATUS_META[m.status].cls}">${STATUS_META[m.status].label}</span></div>
-      </div>
-    </div>
-    <div class="mc-bar">${barcodeSvg(memberBarcodeValue(m))}</div>
-    <div class="mc-code mono" dir="ltr">${esc(memberBarcodeValue(m))}</div>
-    <div class="mc-foot">${esc(s.phone ? '📞 ' + s.phone : '')} ${s.address ? ' · 📍 ' + esc(s.address) : ''}</div>
-  </div>`;
-}
-function showMemberCard(key){
-  const m = findMember(key);
-  if (!m) return;
-  openModal('🎫 كارت العضوية — ' + m.name, memberCardHtml(m),
-    '<button class="btn" onclick="closeModal()">إغلاق</button>' +
-    '<button class="btn btn-accent" id="printCard">🖨 طباعة الكارت</button>');
-  const p = $('#printCard');
-  if (p) p.addEventListener('click', () => printMemberCard(m));
-}
-function printMemberCard(m){
-  const w = window.open('', '_blank');
-  if (!w){ toast('اسمح بالنافذة المنبثقة للطباعة', 'err'); return; }
-  w.document.write('<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>كارت ' +
-    esc(m.name) + '</title><style>body{font-family:Tahoma,Arial,sans-serif;display:flex;gap:14px;' +
-    'justify-content:center;padding:30px;background:#f3f4f6}.mcard{width:340px;background:#0f1826;' +
-    'color:#e9f0ff;border-radius:16px;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.25);' +
-    'padding:16px}.mc-head{display:flex;justify-content:space-between;align-items:center}' +
-    '.mc-gym{font-weight:800;font-size:17px;color:#ff9a45}.mc-sub{font-size:11px;opacity:.7}' +
-    '.mc-body{display:flex;gap:12px;margin-top:14px}.mc-avatar{width:56px;height:56px;border-radius:14px;' +
-    'background:#ff7a1a;color:#122;display:flex;align-items:center;justify-content:center;font-size:26px;' +
-    'font-weight:800}.mc-info{flex:1;font-size:13px}.mc-name{font-size:17px;font-weight:800;margin-bottom:6px}' +
-    '.mc-line{display:flex;justify-content:space-between;padding:2px 0;opacity:.92}' +
-    '.mc-bar{margin-top:14px;background:#fff;padding:8px;border-radius:8px;text-align:center}' +
-    '.mc-code{text-align:center;letter-spacing:2px;font-size:13px;margin-top:6px}' +
-    '.mc-foot{font-size:11px;opacity:.7;margin-top:8px;text-align:center}' +
-    '@media print{body{padding:0;background:#fff}}</style></head><body>' +
-    memberCardHtml(m) + '</body></html>');
-  w.document.close();
-  setTimeout(() => { try{ w.focus(); w.print(); }catch(e){} }, 350);
-}
-
-/* =========================================================
-   الإشعارات والتنبيهات (للإدارة)
-========================================================= */
-function allNotifs(){ return DB.notifications || (DB.notifications = []); }
-function pushNotification(title, body, to){
-  allNotifs().push({ id: uid(), title: String(title||'').trim(), body: String(body||'').trim(),
-    to: to || 'all', at: new Date().toISOString(), seenBy: [] });
-  saveDB();
-}
-function intlPhone(p){
-  p = normPhone(p);
-  if (!p) return null;
-  if (p[0] === '0') return '2' + p;                 /* 010... -> 2010... */
-  if (p.length === 10 && p[0] === '1') return '20' + p; /* 100... -> 20100... */
-  if (p[0] !== '2') return '20' + p;
-  return p;
-}
-function waLink(phone, text){
-  const p = intlPhone(phone);
-  if (!p) return null;
-  return 'https://wa.me/' + p + (text ? '?text=' + encodeURIComponent(text) : '');
-}
-function smsLink(phone, text){
-  let p = normPhone(phone);
-  if (!p) return null;
-  if (p.length === 10 && p[0] === '1') p = '0' + p;
-  return 'sms:' + p + (text ? '?body=' + encodeURIComponent(text) : '');
-}
-function mailLink(to, subject, body){
-  return 'mailto:' + encodeURIComponent(to || '') +
-    '?subject=' + encodeURIComponent(subject || '') + '&body=' + encodeURIComponent(body || '');
-}
-
 PAGES.notifications = function(){
   const members = buildMembers();
   const soon = members.filter(m => m.status === 'soon')
