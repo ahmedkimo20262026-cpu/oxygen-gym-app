@@ -1,7 +1,7 @@
 {
   "name": "نظام إدارة الجيم",
   "short_name": "إدارة الجيم",
-  "description": "نظام متكامل لإدارة الأعضاء والاشتراكات والمدفوعات والمصروفات والتقارير",
+  "description": "نظام إدارة الجيم - أعضاء واشتراكات ومدفوعات ومصروفات وتقارير",
   "lang": "ar",
   "dir": "rtl",
   "start_url": "./index.html",
@@ -10,10 +10,28 @@
   "orientation": "any",
   "background_color": "#0b1220",
   "theme_color": "#ff7a1a",
-  "categories": ["business", "productivity"],
+  "categories": [
+    "business",
+    "productivity"
+  ],
   "icons": [
-    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
   ]
 }
