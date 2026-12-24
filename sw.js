@@ -1,5 +1,5 @@
-/* خدمة التخزين العرضي (Service Worker) لتشغيل التطبيق بدون إنترنت */
-const CACHE = 'gym-cache-v8';
+/* خدمة التخزين العرضي (Service Worker) — كاش فوري + تحديث في الخلفية */
+const CACHE = 'gym-cache-v9';
 const SHELL = [
   './',
   './index.html',
@@ -9,16 +9,15 @@ const SHELL = [
   './qrcode.min.js',
   './manifest.webmanifest',
   './icon-192.png',
-  './icon-512.png',
-  './html5-qrcode.min.js'
+  './icon-512.png'
 ];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
     caches.open(CACHE)
-      .then((c) => c.addAll(SHELL))
+      /* addAll ذرّي: ملف ناقص واحد يفشل التخزين كله — لذا كل ملف على حدة */
+      .then((c) => Promise.allSettled(SHELL.map((u) => c.add(u))))
       .then(() => self.skipWaiting())
-      .catch(() => self.skipWaiting())
   );
 });
 
@@ -38,18 +37,36 @@ self.addEventListener('fetch', (e) => {
   /* ملفات البوابة الحيّة (تُطلب باستمرار بـ ts) لا تُخزَّن في الكاش — لا داعي لتضخيم التخزين */
   if (url.search || /\/(gate-|cams\/|save-config)/.test(url.pathname)) return;
 
-  /* الشبكة أولاً (لتحديث الملفات فور تعديلها) ثم الكاش عند انقطاع الإنترنت */
-  e.respondWith(
-    fetch(req)
-      .then((resp) => {
+  const cachedP = caches.match(req);
+
+  /* جلب الشبكة: عند وجود نسخة مخزَّنة يُعاد تحقّقها بـ If-None-Match (304 = بدون حجم)
+     وعند الغياب يُجلب ويُخزَّن مباشرة */
+  const netP = cachedP.then((cached) => {
+    if (!cached){
+      return fetch(req).then((resp) => {
         if (resp && resp.status === 200 && resp.type === 'basic'){
           const copy = resp.clone();
           caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
         }
         return resp;
-      })
-      .catch(() =>
-        caches.match(req).then((r) => r || (req.mode === 'navigate' ? caches.match('./index.html') : null))
-      )
+      });
+    }
+    /* نسخة موجودة: نخدمها فورًا ونحدّثها في الخلفية */
+    const headers = {};
+    const et = cached.headers.get('ETag');
+    if (et) headers['If-None-Match'] = et;
+    return fetch(req, { headers }).then((resp) => {
+      if (resp && resp.status === 200 && resp.type === 'basic'){
+        const copy = resp.clone();
+        caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+      }
+      return null;
+    }).catch(() => null);
+  });
+
+  e.waitUntil(netP.catch(() => {}));
+  e.respondWith(
+    cachedP.then((c) => c || netP)
+      .catch(() => (req.mode === 'navigate' ? caches.match('./index.html') : null))
   );
 });

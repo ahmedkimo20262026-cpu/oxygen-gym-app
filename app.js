@@ -75,6 +75,25 @@ function addDays(iso, n){
   d.setDate(d.getDate() + (Number(n) || 0));
   return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
 }
+
+/* ---------------------------------------------------------
+   تحميل المكتبات الثقيلة عند الحاجة فقط (لتسريع فتح التطبيق)
+--------------------------------------------------------- */
+const _lazyLibs = {};
+function lazyLib(url, isReady){
+  if (typeof isReady === 'function' && isReady()) return Promise.resolve();
+  if (_lazyLibs[url]) return _lazyLibs[url];
+  _lazyLibs[url] = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = url; s.async = true;
+    s.onload = () => { if (!isReady || isReady()) resolve(); else reject(new Error('lib not ready: ' + url)); };
+    s.onerror = () => { _lazyLibs[url] = null; reject(new Error('lib load failed: ' + url)); };
+    document.head.appendChild(s);
+  });
+  return _lazyLibs[url];
+}
+const ensureChart = () => lazyLib('https://cdn.jsdelivr.net/npm/chart.js', () => typeof window.Chart !== 'undefined');
+const ensureXlsx  = () => lazyLib('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js', () => typeof window.XLSX !== 'undefined');
 /* الفترة = 'YYYY-MM' (مع بقاء month رقمي لتوافق البيانات القديمة) */
 function periodOf(x){
   if (!x) return '';
@@ -1017,8 +1036,9 @@ PAGES.dashboard = function(){
 
   const latest = DB.transactions.slice().sort((a,b) => (b.date||'').localeCompare(a.date||'')).slice(0, 8);
 
-  // Render Chart.js after mount
+  // Render Chart.js after mount (يُحمَّل المكتبة عند الحاجة فقط)
   setTimeout(() => {
+    const drawCharts = () => {
     try {
       const ctxSales = document.getElementById('salesChartCanvas');
       if (ctxSales && window.Chart) {
@@ -1065,6 +1085,9 @@ PAGES.dashboard = function(){
         });
       }
     } catch(e){ console.error('chart err', e); }
+    };
+    if (window.Chart) drawCharts();
+    else ensureChart().then(drawCharts).catch(() => {});
   }, 100);
 
     const defaultPwUsers = (DB.users||[]).filter(u => (DEFAULT_USERS||[]).some(d => d.username === u.username && d.pass === u.pass));
@@ -3342,7 +3365,8 @@ async function readImportRows(file){
   }
   // xlsx
   const buf = await file.arrayBuffer();
-  if (!window.XLSX) throw new Error('مكتبة Excel غير محملة. تأكد من الاتصال بالإنترنت أو استخدم CSV.');
+  try { await ensureXlsx(); }
+  catch(e){ throw new Error('مكتبة Excel غير محملة. تأكد من الاتصال بالإنترنت أو استخدم CSV.'); }
   const wb = XLSX.read(buf, {type:'array', cellDates:true});
   const ws = wb.Sheets[wb.SheetNames[0]];
   return XLSX.utils.sheet_to_json(ws, {defval:''});
@@ -4579,9 +4603,9 @@ function csvCell(v){
 function toCsv(rows){ return rows.map(r => r.map(csvCell).join(',')).join('\r\n'); }
 
 /* --- [مستعاد من baa73c0: exportMembersExcel] --- */
-function exportMembersExcel(){
+async function exportMembersExcel(){
   try {
-    if (!window.XLSX) { toast('مكتبة Excel غير متوفرة', 'err'); return; }
+    await ensureXlsx();
     const data = buildMembers().map(m => ({
       'الاسم': m.name,
       'التليفون': m.phone,
@@ -4605,9 +4629,9 @@ function exportMembersExcel(){
 }
 
 /* --- [مستعاد من baa73c0: exportTxExcel] --- */
-function exportTxExcel(){
+async function exportTxExcel(){
   try {
-    if (!window.XLSX) { toast('مكتبة Excel غير متوفرة', 'err'); return; }
+    await ensureXlsx();
     const data = monthTx(UI.txMonth === 'all' ? null : UI.txMonth).map(t => ({
       'التاريخ': t.date,
       'الاسم': t.name,
