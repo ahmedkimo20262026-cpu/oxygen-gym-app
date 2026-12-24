@@ -1,16 +1,30 @@
-/* خدمة التخزين العرضي (Service Worker) — كاش فوري + تحديث في الخلفية */
-const CACHE = 'gym-cache-v10';
-/* تثبيت خفيف فقط (index.html) — باقي الملفات تُخزَّن تلقائيًا أول استخدام
-   بدل إعادة تنزيل 1.6MB مع كل زيارة أولى */
+﻿/* Service Worker - Oxygen Gym */
+const CACHE = 'gym-cache-v11';
+
+/* Precache only the shell (small). Vendor libs are cached on first use. */
 const SHELL = [
   './',
   './index.html'
 ];
 
+/* Core app files: network-first so updates reach users immediately. */
+function isCoreAsset(url) {
+  if (url.origin !== self.location.origin) return false;
+  const p = url.pathname;
+  // navigation handled separately
+  if (p.endsWith('/') || p.endsWith('/index.html')) return true;
+  return /\/(app\.js|styles\.css|db(\.local)?\.js|sw\.js|logo\.png|manifest\.json)$/.test(p);
+}
+
+/* Large vendor libs: cache-first (stale-while-revalidate) for speed. */
+function isVendorAsset(url) {
+  if (url.origin !== self.location.origin) return false;
+  return /\/(chart\.umd\.min\.js|xlsx\.full\.min\.js|qrcode\.min\.js)$/.test(url.pathname);
+}
+
 self.addEventListener('install', (e) => {
   e.waitUntil(
     caches.open(CACHE)
-      /* addAll ذرّي: ملف ناقص واحد يفشل التخزين كله — لذا كل ملف على حدة */
       .then((c) => Promise.allSettled(SHELL.map((u) => c.add(u))))
       .then(() => self.skipWaiting())
   );
@@ -29,39 +43,62 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  /* ملفات البوابة الحيّة (تُطلب باستمرار بـ ts) لا تُخزَّن في الكاش — لا داعي لتضخيم التخزين */
+  /* Skip dynamic/local endpoints (gate bridge, cams, save-config, etc.) */
   if (url.search || /\/(gate-|cams\/|save-config)/.test(url.pathname)) return;
 
-  const cachedP = caches.match(req);
+  const isNav = req.mode === 'navigate';
+  const core = isNav || isCoreAsset(url);
+  const vendor = isVendorAsset(url);
 
-  /* جلب الشبكة: عند وجود نسخة مخزَّنة يُعاد تحقّقها بـ If-None-Match (304 = بدون حجم)
-     وعند الغياب يُجلب ويُخزَّن مباشرة */
-  const netP = cachedP.then((cached) => {
-    if (!cached){
-      return fetch(req).then((resp) => {
-        if (resp && resp.status === 200 && resp.type === 'basic'){
+  if (core) {
+    /* Network-first for app code: always fresh, fall back to cache offline. */
+    e.respondWith(
+      fetch(req).then((resp) => {
+        if (resp && resp.status === 200) {
           const copy = resp.clone();
           caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
         }
         return resp;
-      });
-    }
-    /* نسخة موجودة: نخدمها فورًا ونحدّثها في الخلفية */
-    const headers = {};
-    const et = cached.headers.get('ETag');
-    if (et) headers['If-None-Match'] = et;
-    return fetch(req, { headers }).then((resp) => {
-      if (resp && resp.status === 200 && resp.type === 'basic'){
-        const copy = resp.clone();
-        caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
-      }
-      return null;
-    }).catch(() => null);
-  });
+      }).catch(() => caches.match(req).then((c) => c || (isNav ? caches.match('./index.html') : null)))
+    );
+    return;
+  }
 
+  if (vendor) {
+    /* Cache-first for large immutable libs: instant load, refresh in background. */
+    const cachedP = caches.match(req);
+    const netP = cachedP.then((cached) => {
+      const headers = {};
+      if (cached) {
+        const et = cached.headers.get('ETag');
+        if (et) headers['If-None-Match'] = et;
+      }
+      return fetch(req, cached ? { headers } : undefined).then((resp) => {
+        if (resp && resp.status === 200 && resp.type === 'basic') {
+          const copy = resp.clone();
+          caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+        }
+        if (resp && resp.status === 304) return null;
+        return cached ? null : resp;
+      }).catch(() => null);
+    });
+    e.waitUntil(netP.catch(() => {}));
+    e.respondWith(
+      cachedP.then((c) => c || netP).then((r) => r || caches.match(req))
+        .catch(() => null)
+    );
+    return;
+  }
+
+  /* Other same-origin static assets: stale-while-revalidate. */
+  const cachedP = caches.match(req);
+  const netP = fetch(req).then((resp) => {
+    if (resp && resp.status === 200 && resp.type === 'basic') {
+      const copy = resp.clone();
+      caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+    }
+    return resp;
+  }).catch(() => null);
   e.waitUntil(netP.catch(() => {}));
-  e.respondWith(
-    cachedP.then((c) => c || netP)
-      .catch(() => (req.mode === 'navigate' ? caches.match('./index.html') : null))
-  );
+  e.respondWith(cachedP.then((c) => c || netP).catch(() => caches.match(req)));
 });
