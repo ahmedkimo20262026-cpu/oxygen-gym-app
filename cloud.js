@@ -265,7 +265,8 @@ async function cloudSync(silent){
   lastAutoSync = Date.now();
   if (!silent){ SYNC.status = 'connecting'; SYNC.message = 'جارٍ المزامنة...'; updateCloudUI(); }
   try{
-    if (syncDirty) await cloudWrite();
+    /* حماية: جهاز فاضي ما يرفعش قاعدة فاضية فوق بيانات السحابة */
+    if (syncDirty && !dbLooksEmpty()) await cloudWrite();
     /* فحص خفيف أولًا (حجم صغير جدًا): لو مفيش جديد في السحابة والمحلي فيه بيانات → لا ننزّل شيئًا */
     const meta = await cloudPeek();
     if (meta && !dbLooksEmpty() && meta.updated_at === SYNC.lastSeen){

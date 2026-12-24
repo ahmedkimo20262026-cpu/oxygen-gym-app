@@ -285,7 +285,7 @@ function bumpDataRev(){
 function pageLimit(key){ if (!UI[key]) UI[key] = ROW_PAGE; return UI[key]; }
 
 /* إصدار البيانات المضمّنة — يُستبدل transactions/expenses تلقائيًا عند تغيّره مع الحفاظ على باقي البيانات */
-const SEED_VERSION = 3;
+const SEED_VERSION = 4;
 
 function defaultDB(){
   const roles = JSON.parse(JSON.stringify(DEFAULT_ROLES));
@@ -342,8 +342,10 @@ function loadDB(){
       const db = JSON.parse(raw);
       if (db && db.users && db.transactions){
         migrateDB(db);
-        /* تحديث البيانات المضمّنة (حسابات.xlsx) مع الحفاظ على الحسابات والإشعارات والحصص والصلاحيات */
-        if (Number(db.seedVersion) !== SEED_VERSION && window.SEED){
+        /* تحديث البيانات المضمّنة (حسابات.xlsx) مع الحفاظ على الحسابات والإشعارات والحصص والصلاحيات
+           حماية: ما نستبدلش بيانات موجودة ببذرة فاضية (النشر بدون بيانات) */
+        if (Number(db.seedVersion) !== SEED_VERSION && window.SEED &&
+            Array.isArray(SEED.transactions) && SEED.transactions.length > 0){
           db.transactions = (SEED.transactions || []).map(o => Object.assign({}, o));
           db.expenses     = (SEED.expenses     || []).map(o => Object.assign({}, o));
           if (db.seq){ db.seq.tx = 0; db.seq.ex = 0; }
