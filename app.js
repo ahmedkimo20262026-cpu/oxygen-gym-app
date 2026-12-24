@@ -272,7 +272,7 @@ let USER = null;
 let PAGE = 'dashboard';
 const UI = { memberQuery:'', memberStatus:'all', memberType:'all',
              txMonth:'all', txQuery:'', exMonth:'all', payMonth:'all',
-             reportMonth:'all', attQuery:'' };
+             reportMonth:'all', attQuery:'', duesQuery:'', duesFilter:'all' };
 
 /* ---------------------------------------------------------
    كاشات الأداء — تُبطَل تلقائيًا مع أي تعديل في البيانات
@@ -4912,6 +4912,125 @@ function mailLink(to, subject, body){
   return 'mailto:' + encodeURIComponent(to || '') +
     '?subject=' + encodeURIComponent(subject || '') + '&body=' + encodeURIComponent(body || '');
 }
+
+/* ---------------------------------------------------------
+   تصدير CSV (كانت دوال مفقودة — أُعيد تعريفها)
+--------------------------------------------------------- */
+function exportTxCsv(){
+  const rows = [['التاريخ','العضو','الهاتف','الباقة','النوع','الخصم','المبلغ','كاش','فيزا','انستا','فودافون','المتبقي','تاريخ الانتهاء','الشهر','حساب البيع','المدرب','ملاحظات']];
+  let list = monthTx(UI.txMonth === 'all' ? null : UI.txMonth);
+  const q = (UI.txQuery || '').trim();
+  if (q) list = list.filter(t => matchQuery(q, [t.name, t.phone, t.memberId, t.duration, t.type,
+                                                t.discount, t.note, t.accountSales, t.doneCoach,
+                                                t.withCoach, t.date]));
+  list.slice().sort((a,b) => (b.date||'').localeCompare(a.date||'')).forEach(t => rows.push([
+    t.date, t.name, t.phone, t.duration, t.type, t.discount, t.amount, t.cash, t.visa, t.instapay,
+    t.vodafone, t.remaining, txEnd(t), periodBadge(t), t.accountSales, t.doneCoach, t.note]));
+  download('subscriptions-' + todayISO() + '.csv', toCsv(rows), 'text/csv');
+  toast('تم تصدير ' + (rows.length - 1) + ' عملية');
+}
+function exportReportCsv(){
+  const rows = [['الشهر','عدد العمليات','المبيعات','كاش','فيزا','انستا','فودافون','المتبقي','المصروفات','الصافي']];
+  const per = (UI.reportMonth && UI.reportMonth !== 'all') ? [UI.reportMonth] : dataPeriods();
+  per.forEach(p => {
+    const t = monthTx(p), e = monthEx(p);
+    const s = salesTotal(t), x = expensesTotal(e);
+    rows.push([periodLabel(p), t.length, s, sum(t, r => r.cash), sum(t, r => r.visa),
+               sum(t, r => r.instapay), sum(t, r => r.vodafone),
+               sum(t, r => Number(r.remaining) || 0), x, s - x]);
+  });
+  download('report-' + todayISO() + '.csv', toCsv(rows), 'text/csv');
+  toast('تم تصدير التقرير');
+}
+
+/* ---------------------------------------------------------
+   صفحة المستحقات والتحصيل
+--------------------------------------------------------- */
+PAGES.dues = function(){
+  const rows = getDuesFiltered();
+  const q = (UI.duesQuery || '').trim();
+  const filter = UI.duesFilter || 'all';
+  const totalDue = sum(rows, m => Number(m.due) || 0);
+  const limit = pageLimit('duesLimit');
+  const shown = rows.length > limit ? rows.slice(0, limit) : rows;
+  const filters = [['all','الكل'], ['due','عليه متبقي'], ['expired','منتهي'], ['soon','قارب الانتهاء'], ['active','نشط']];
+  const canMembers = can('members','view');
+
+  return `
+  <div class="panel">
+    <div class="panel-head">
+      <h3>💰 المستحقات والتحصيل</h3>
+      <div class="toolbar">
+        <input class="input search" id="duesSearch" placeholder="🔎 بحث بالاسم أو الهاتف..." value="${esc(q)}">
+        <span class="sp"></span>
+        <button class="btn" id="btnDuesExport">📤 تصدير CSV</button>
+        <button class="btn" id="btnDuesCopy">📋 نسخ رسائل التذكير</button>
+        <button class="btn btn-accent" id="btnDuesWa">🟢 واتساب جماعي</button>
+      </div>
+    </div>
+    <div class="toolbar" style="padding:0 14px 10px;border-bottom:1px solid var(--line)">
+      ${filters.map(f => `<button class="btn btn-sm ${filter === f[0] ? 'btn-accent' : ''}" data-dues-filter="${f[0]}">${f[1]}</button>`).join('')}
+      <span class="sp"></span>
+      <span class="small mut">إجمالي المتبقي: <b>${fmt(totalDue)} ${esc(DB.settings.currency || '')}</b> · ${fmt(rows.length)} عضو</span>
+    </div>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr>
+          <th>العضو</th><th>الهاتف</th><th>الحالة</th><th>تاريخ الانتهاء</th>
+          <th class="num">المتبقي</th><th class="num">المدفوع</th><th class="num">باقي الأيام</th><th></th>
+        </tr></thead>
+        <tbody>
+        ${shown.length ? shown.map(m => {
+          const sm = STATUS_META[m.status] || { label: m.status || '', cls: 'b-mut' };
+          const dl = (m.daysLeft === null || m.daysLeft === undefined) ? '—' : m.daysLeft;
+          const dlColor = (typeof dl === 'number' && dl < 0) ? '#ff9d9d' : (typeof dl === 'number' && dl <= 15 ? '#ffd479' : '#8ea0bd');
+          return `<tr>
+            <td><b>${esc(m.name)}</b><div class="small mut">${esc(m.memberNo || '')}</div></td>
+            <td class="nowrap" dir="ltr">${esc(m.phone || '—')}</td>
+            <td><span class="badge ${sm.cls}">${esc(sm.label)}</span></td>
+            <td class="nowrap">${m.endDate ? fmtDate(m.endDate) : '—'}</td>
+            <td class="num" style="color:${(Number(m.due)||0) > 0 ? '#ff9d9d' : '#8ea0bd'}"><b>${fmt(m.due)}</b></td>
+            <td class="num">${fmt(m.paid)}</td>
+            <td class="num" style="color:${dlColor}">${dl}</td>
+            <td><div class="row-actions">
+              ${m.phone ? `<a class="btn btn-sm" href="${waLink(m.phone, buildReminderMsg(m))}" target="_blank" rel="noopener" title="واتساب">🟢</a>` : ''}
+              ${canMembers ? `<button class="btn btn-sm" data-view-member="${esc(m.key)}" title="ملف العضو">👤</button>` : ''}
+            </div></td>
+          </tr>`;
+        }).join('') : noRow(8)}
+        </tbody>
+        <tfoot><tr>
+          <td colspan="4">الإجمالي (${fmt(rows.length)} عضو)</td>
+          <td class="num">${fmt(totalDue)}</td>
+          <td class="num">${fmt(sum(rows, m => Number(m.paid) || 0))}</td>
+          <td colspan="2"></td>
+        </tr></tfoot>
+      </table>
+    </div>
+    ${rows.length > shown.length ? `<div class="more-wrap"><button class="btn" id="btnMoreDues">▼ عرض المزيد (${fmt(rows.length - shown.length)} متبقي من ${fmt(rows.length)})</button></div>` : ''}
+  </div>`;
+};
+
+AFTER.dues = function(){
+  const s = $('#duesSearch');
+  if (s){
+    let tm = null;
+    s.addEventListener('input', e => {
+      UI.duesQuery = e.target.value; UI.duesLimit = ROW_PAGE;
+      const p = e.target.selectionStart;
+      if (tm) clearTimeout(tm);
+      tm = setTimeout(() => { tm = null; render(); const n = $('#duesSearch'); if (n){ n.focus(); n.setSelectionRange(p, p); } }, 150);
+    });
+  }
+  $$('[data-dues-filter]').forEach(b => b.addEventListener('click', () => {
+    UI.duesFilter = b.dataset.duesFilter; UI.duesLimit = ROW_PAGE; render();
+  }));
+  const x = $('#btnDuesExport'); if (x) x.addEventListener('click', exportDuesCsv);
+  const c = $('#btnDuesCopy'); if (c) c.addEventListener('click', copyDuesMessages);
+  const w = $('#btnDuesWa'); if (w) w.addEventListener('click', sendBatchWhatsApp);
+  const more = $('#btnMoreDues'); if (more) more.addEventListener('click', () => { UI.duesLimit = pageLimit('duesLimit') + ROW_PAGE; render(); });
+  $$('[data-view-member]').forEach(b => b.addEventListener('click', () => viewMember(b.dataset.viewMember)));
+};
 
 /* إقلاع المزامنة السحابية (بدون تأخير فتح التطبيق) */
 function localSeedPath(){
