@@ -1356,6 +1356,8 @@ function viewMember(key){
     .sort((a,b) => (b.date||'').localeCompare(a.date||''));
   const q = quotaOf(key);
   const canEditQ = can('members','edit');
+  const prof = (typeof memberProfile === 'function') ? (memberProfile(key) || {}) : {};
+  const cardPhoto = prof.cardPhoto || '';
   const body = `
     <div class="member-hero">
       <div class="avatar">${esc((m.name||'?').charAt(0))}</div>
@@ -1365,6 +1367,7 @@ function viewMember(key){
       </div>
       <span class="badge ${STATUS_META[m.status].cls}" style="font-size:13px">${STATUS_META[m.status].label}</span>
     </div>
+    ${cardPhoto ? `<div style="margin-top:12px"><div class="small mut" style="margin-bottom:6px">صورة البطاقة / الهوية</div><a href="${cardPhoto}" target="_blank" rel="noopener"><img src="${cardPhoto}" alt="صورة البطاقة" style="max-width:320px;max-height:200px;border-radius:10px;border:1px solid #ddd;object-fit:cover;cursor:pointer"></a></div>` : ''}
     <div class="stat-row" style="margin-top:16px">
       <div class="stat-box"><div class="s-lb">إجمالي الاشتراكات</div><div class="s-vl mono">${fmt(m.total)}</div></div>
       <div class="stat-box"><div class="s-lb">المدفوع</div><div class="s-vl mono" style="color:#7ef0a8">${fmt(m.paid)}</div></div>
@@ -3286,11 +3289,40 @@ AFTER.settings = function(){
 };
 
 
+function readImageFile(file, maxW = 1400, quality = 0.78){
+  return new Promise((res, rej) => {
+    const rd = new FileReader();
+    rd.onerror = () => rej(new Error('تعذر قراءة الصورة'));
+    rd.onload = () => {
+      const src = String(rd.result || '');
+      const img = new Image();
+      img.onerror = () => res(src); // fallback: original data URL
+      img.onload = () => {
+        try{
+          let w = img.width || 1, h = img.height || 1;
+          const scale = Math.min(1, maxW / Math.max(w, h));
+          w = Math.max(1, Math.round(w * scale));
+          h = Math.max(1, Math.round(h * scale));
+          const cv = document.createElement('canvas');
+          cv.width = w; cv.height = h;
+          const ctx = cv.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+          // JPEG keeps storage small (important for localStorage DB size)
+          res(cv.toDataURL('image/jpeg', quality));
+        }catch(_){ res(src); }
+      };
+      img.src = src;
+    };
+    rd.readAsDataURL(file);
+  });
+}
+
 function openMemberProfileModal(key){
   const m = key ? buildMembers().find(x=>x.key===key) : null;
   const p = key ? (memberProfile(key) || {}) : {};
   const name = (p.name || m?.name || '');
   const phone = (p.phone || m?.phone || '');
+  const cardPhoto = p.cardPhoto || '';
   openModal(key ? 'تعديل ملف العضو' : 'إضافة ملف عضو', `
     <form id="modalForm">
       <div class="form-grid">
@@ -3305,8 +3337,15 @@ function openMemberProfileModal(key){
         <label class="field"><span>رصيد الحصص (فارغ = غير متتبع)</span><input id="mpSessionBalance" type="number" min="0" step="1" value="${p.sessionBalance===undefined||p.sessionBalance===null||p.sessionBalance===''?'':esc(String(p.sessionBalance))}"></label>
         <label class="field full"><span>ملاحظات صحية</span><textarea id="mpHealth" rows="2">${esc(p.healthNotes||'')}</textarea></label>
         <label class="field full"><span>ملاحظات</span><textarea id="mpNotes" rows="2">${esc(p.notes||'')}</textarea></label>
-        <label class="field full"><span>صورة (اختياري)</span><input id="mpPhoto" type="file" accept="image/*">
+        <label class="field full"><span>صورة العضو (اختياري)</span><input id="mpPhoto" type="file" accept="image/*">
           ${p.photo?'<div class="small mut" style="margin-top:6px">توجد صورة محفوظة (ارفع صورة جديدة للاستبدال)</div>':''}
+        </label>
+        <label class="field full"><span>صورة البطاقة / الهوية</span><input id="mpCardPhoto" type="file" accept="image/*">
+          ${cardPhoto ? `
+            <div style="margin-top:8px;display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap">
+              <img src="${cardPhoto}" alt="صورة البطاقة" style="max-width:220px;max-height:140px;border-radius:8px;border:1px solid #ddd;object-fit:cover">
+              <label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="mpRemoveCardPhoto"> حذف صورة البطاقة</label>
+            </div>` : '<div class="small mut" style="margin-top:6px">لم يتم رفع صورة بطاقة بعد</div>'}
         </label>
       </div>
       <div class="form-actions" style="margin-top:14px;display:flex;gap:8px;justify-content:flex-start;">
@@ -3321,7 +3360,14 @@ function openMemberProfileModal(key){
       let photo = p.photo || '';
       const file = $('#mpPhoto').files && $('#mpPhoto').files[0];
       if (file){
-        photo = await new Promise((res,rej)=>{ const rd=new FileReader(); rd.onload=()=>res(String(rd.result||'')); rd.onerror=()=>rej(new Error('تعذر قراءة الصورة')); rd.readAsDataURL(file); });
+        photo = await readImageFile(file, 1200, 0.78);
+      }
+      let nextCardPhoto = p.cardPhoto || '';
+      const removeCardPhoto = $('#mpRemoveCardPhoto');
+      if (removeCardPhoto && removeCardPhoto.checked) nextCardPhoto = '';
+      const cardFile = $('#mpCardPhoto').files && $('#mpCardPhoto').files[0];
+      if (cardFile){
+        nextCardPhoto = await readImageFile(cardFile, 1600, 0.8);
       }
       const rec = {
         id: p.id || nextSeq('member'),
@@ -3337,6 +3383,7 @@ function openMemberProfileModal(key){
         notes: $('#mpNotes').value.trim(),
         sessionBalance: ($('#mpSessionBalance').value === '' ? '' : Math.max(0, Math.round(Number($('#mpSessionBalance').value)||0))),
         photo,
+        cardPhoto: nextCardPhoto,
         createdAt: p.createdAt || new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
