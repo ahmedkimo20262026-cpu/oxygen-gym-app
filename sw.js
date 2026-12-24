@@ -1,15 +1,10 @@
 /* خدمة التخزين العرضي (Service Worker) — كاش فوري + تحديث في الخلفية */
-const CACHE = 'gym-cache-v9';
+const CACHE = 'gym-cache-v10';
+/* تثبيت خفيف فقط (index.html) — باقي الملفات تُخزَّن تلقائيًا أول استخدام
+   بدل إعادة تنزيل 1.6MB مع كل زيارة أولى */
 const SHELL = [
   './',
-  './index.html',
-  './style.css',
-  './app.js',
-  './data.js',
-  './qrcode.min.js',
-  './manifest.webmanifest',
-  './icon-192.png',
-  './icon-512.png'
+  './index.html'
 ];
 
 self.addEventListener('install', (e) => {

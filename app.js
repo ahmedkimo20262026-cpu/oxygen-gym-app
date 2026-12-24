@@ -296,7 +296,7 @@ const UI = { memberQuery:'', memberStatus:'all', memberType:'all',
 /* ---------------------------------------------------------
    كاشات الأداء — تُبطَل تلقائيًا مع أي تعديل في البيانات
 --------------------------------------------------------- */
-const ROW_PAGE = 120;           /* عدد الصفوف المعروضة أول مرة (ثم +120 مع «عرض المزيد») */
+const ROW_PAGE = window.innerWidth < 768 ? 50 : 120;  /* عدد الصفوف المعروضة أولًا (تقليل الحمل على الموبايل) — ثم +ROW_PAGE مع «عرض المزيد» */
 let _dataRev = 0;
 let _memCache = null;           /* { rev, list, byKey, byPhone, byNo, byName } */
 let _periodsCache = null;
@@ -1254,6 +1254,7 @@ PAGES.members = function(){
           <td><div class="row-actions">
             <button class="btn btn-sm" data-view-member="${esc(m.key)}">👁</button>
             <button class="btn btn-sm" data-card-member="${esc(m.key)}" title="كارت وباركود">🎫</button>
+            <button class="btn btn-sm" data-profile-member="${esc(m.key)}" title="ملف العضو">ملف</button>
             ${canNotif ? '<button class="btn btn-sm" data-notify-member="' + esc(m.key) + '" title="إرسال إشعار">📣</button>' : ''}
             ${canEd ? '<button class="btn btn-sm" data-edit-member="' + esc(m.key) + '">✏️</button>' : ''}
             ${canDel ? '<button class="btn btn-sm btn-danger" data-del-member="' + esc(m.key) + '">🗑</button>' : ''}
@@ -1267,29 +1268,44 @@ PAGES.members = function(){
 };
 
 AFTER.members = function(){
-  const addMp = $('#addMemberProfileBtn'); if (addMp) addMp.onclick = () => openMemberProfileModal();
-  const head=document.querySelector('#view .page-head .page-actions')||document.querySelector('#view .page-head')||document.querySelector('#view .panel-head');
-  if(head && !document.getElementById('addMemberProfileBtn2')){
-    const b=document.createElement('button'); b.className='btn btn-accent'; b.id='addMemberProfileBtn2'; b.style.marginInlineStart='8px'; b.textContent='+ ملف عضو'; b.onclick=()=>openMemberProfileModal(); head.appendChild(b);
+  /* البحث (مع إعادة التركيز بعد إعادة الرسم) */
+  const s = $('#mSearch');
+  if (s){
+    let tm = null;
+    s.addEventListener('input', e => {
+      UI.memberQuery = e.target.value; UI.memberLimit = ROW_PAGE;
+      const p = e.target.selectionStart;
+      if (tm) clearTimeout(tm);
+      tm = setTimeout(() => { tm = null; render(); const n = $('#mSearch'); if (n){ n.focus(); n.setSelectionRange(p, p); } }, 150);
+    });
   }
-  // add profile buttons next to existing view buttons
-  $$('#view [data-view-member]').forEach(btn => {
-    if (btn.parentElement && !btn.parentElement.querySelector('[data-edit-member-row]')){
-      const b=document.createElement('button');
-      b.className='btn btn-sm';
-      b.setAttribute('data-edit-member-row', btn.getAttribute('data-view-member'));
-      b.textContent='ملف';
-      b.onclick = () => openMemberProfileModal(btn.getAttribute('data-view-member'));
-      btn.parentElement.appendChild(b);
-    }
-  });
-  $$('#view [data-edit-member-row]').forEach(btn => { if(!btn.onclick) btn.onclick = () => openMemberProfileModal(btn.getAttribute('data-edit-member-row')); });
-  // WhatsApp export list button
+  /* الفلاتر */
+  const st = $('#mStatus'); if (st) st.addEventListener('change', e => { UI.memberStatus = e.target.value; UI.memberLimit = ROW_PAGE; render(); });
+  const ty = $('#mType');   if (ty) ty.addEventListener('change', e => { UI.memberType = e.target.value; UI.memberLimit = ROW_PAGE; render(); });
+  /* عرض المزيد */
+  const more = $('#btnMoreMembers'); if (more) more.addEventListener('click', () => { UI.memberLimit = pageLimit('memberLimit') + ROW_PAGE; render(); });
+  /* أزرار الشريط العلوي */
+  const add = $('#btnAddMember'); if (add) add.addEventListener('click', () => openTxForm(null));
+  const imp = $('#btnImportCsv'); if (imp) imp.addEventListener('click', importCsv);
+  const exp = $('#btnExportMembers'); if (exp) exp.addEventListener('click', () => exportMembersCsv());
+  const expEx = $('#btnExportMembersExcel'); if (expEx) expEx.addEventListener('click', () => exportMembersExcel());
+  const sc = $('#btnScanMember'); if (sc) sc.addEventListener('click', () => openScanner(handleScanResult));
   const whitelistBtn = $('#btnExportWhitelist'); if (whitelistBtn) whitelistBtn.onclick = () => exportAllMembersWhitelist();
-  // عرض المزيد
-  const more = $('#btnMoreMembers');
-  if (more) more.addEventListener('click', () => { UI.memberLimit = pageLimit('memberLimit') + ROW_PAGE; render(); });
-}
+  /* أزرار الصفوف */
+  $$('#view [data-view-member]').forEach(b => b.addEventListener('click', () => viewMember(b.dataset.viewMember)));
+  $$('#view [data-card-member]').forEach(b => b.addEventListener('click', () => showMemberCard(b.dataset.cardMember)));
+  $$('#view [data-profile-member]').forEach(b => b.addEventListener('click', () => openMemberProfileModal(b.dataset.profileMember)));
+  $$('#view [data-edit-member]').forEach(b => b.addEventListener('click', () => editMember(b.dataset.editMember)));
+  $$('#view [data-del-member]').forEach(b => b.addEventListener('click', () => delMember(b.dataset.delMember)));
+  wireNotifyButtons();
+  /* زر «+ ملف عضو» في رأس الصفحة */
+  const addMp = $('#addMemberProfileBtn'); if (addMp) addMp.onclick = () => openMemberProfileModal();
+  const head = document.querySelector('#view .page-head .page-actions') || document.querySelector('#view .page-head') || document.querySelector('#view .panel-head');
+  if (head && !document.getElementById('addMemberProfileBtn2')){
+    const b = document.createElement('button'); b.className = 'btn btn-accent'; b.id = 'addMemberProfileBtn2';
+    b.style.marginInlineStart = '8px'; b.textContent = '+ ملف عضو'; b.onclick = () => openMemberProfileModal(); head.appendChild(b);
+  }
+};
 
 /* ---------------------------------------------------------
    حصص العضو: سونا / بخار / InBody / جلسات مجانية (المتبقي)
@@ -4947,6 +4963,14 @@ function mailLink(to, subject, body){
 /* ---------------------------------------------------------
    تصدير CSV (كانت دوال مفقودة — أُعيد تعريفها)
 --------------------------------------------------------- */
+/* تصدير كشف الأعضاء CSV */
+function exportMembersCsv(){
+  const rows = [['الاسم','الهاتف','رقم العضوية','الأقسام','عدد الاشتراكات','الإجمالي','المدفوع','المتبقي','أول اشتراك','آخر اشتراك','تاريخ الانتهاء','الحالة']];
+  buildMembers().forEach(m => rows.push([m.name, m.phone, m.memberNo, m.types.join(' | '), m.txCount,
+    m.total, m.paid, m.due, m.joinDate, m.lastDate, m.endDate, (STATUS_META[m.status] || {}).label || m.status]));
+  download('members-' + todayISO() + '.csv', toCsv(rows), 'text/csv');
+  toast('تم تصدير ' + (rows.length - 1) + ' عضو');
+}
 function exportTxCsv(){
   const rows = [['التاريخ','العضو','الهاتف','الباقة','النوع','الخصم','المبلغ','كاش','فيزا','انستا','فودافون','المتبقي','تاريخ الانتهاء','الشهر','حساب البيع','المدرب','ملاحظات']];
   let list = monthTx(UI.txMonth === 'all' ? null : UI.txMonth);
