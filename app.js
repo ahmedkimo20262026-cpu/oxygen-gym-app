@@ -1259,6 +1259,9 @@ AFTER.members = function(){
   $$('#view [data-edit-member-row]').forEach(btn => { if(!btn.onclick) btn.onclick = () => openMemberProfileModal(btn.getAttribute('data-edit-member-row')); });
   // WhatsApp export list button
   const whitelistBtn = $('#btnExportWhitelist'); if (whitelistBtn) whitelistBtn.onclick = () => exportAllMembersWhitelist();
+  // عرض المزيد
+  const more = $('#btnMoreMembers');
+  if (more) more.addEventListener('click', () => { UI.memberLimit = pageLimit('memberLimit') + ROW_PAGE; render(); });
 }
 
 /* ---------------------------------------------------------
