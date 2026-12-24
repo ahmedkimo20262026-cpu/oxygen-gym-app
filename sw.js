@@ -1,5 +1,5 @@
 ﻿/* Service Worker - Oxygen Gym */
-const CACHE = 'gym-cache-v11';
+const CACHE = 'gym-cache-v12';
 
 /* Precache only the shell (small). Vendor libs are cached on first use. */
 const SHELL = [
@@ -7,19 +7,19 @@ const SHELL = [
   './index.html'
 ];
 
-/* Core app files: network-first so updates reach users immediately. */
+/* Core app code: network-first so updates reach users immediately (small files). */
 function isCoreAsset(url) {
   if (url.origin !== self.location.origin) return false;
   const p = url.pathname;
   // navigation handled separately
   if (p.endsWith('/') || p.endsWith('/index.html')) return true;
-  return /\/(app\.js|styles\.css|db(\.local)?\.js|sw\.js|logo\.png|manifest\.json)$/.test(p);
+  return /\/(app\.js|styles\.css|db\.js|sw\.js|manifest\.json)$/.test(p);
 }
 
-/* Large vendor libs: cache-first (stale-while-revalidate) for speed. */
+/* Large/static assets: cache-first (stale-while-revalidate) for speed. */
 function isVendorAsset(url) {
   if (url.origin !== self.location.origin) return false;
-  return /\/(chart\.umd\.min\.js|xlsx\.full\.min\.js|qrcode\.min\.js)$/.test(url.pathname);
+  return /\/(chart\.umd\.min\.js|xlsx\.full\.min\.js|qrcode\.min\.js|logo\.png|db\.local\.js)$/.test(url.pathname);
 }
 
 self.addEventListener('install', (e) => {
