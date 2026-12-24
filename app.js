@@ -388,10 +388,100 @@ function loadDB(){
   bumpDataRev();
   return db;
 }
+/* --- Member photos in IndexedDB (keeps localStorage small) --- */
+const PHOTO_DB = 'gym_photos_v1';
+const PHOTO_STORE = 'photos';
+function photoDbOpen(){
+  return new Promise((resolve, reject) => {
+    if (!('indexedDB' in window)) return reject(new Error('no idb'));
+    const req = indexedDB.open(PHOTO_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(PHOTO_STORE)) db.createObjectStore(PHOTO_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('idb open failed'));
+  });
+}
+let _photoDbP = null;
+function photoDb(){ return _photoDbP || (_photoDbP = photoDbOpen().catch(e => { _photoDbP = null; throw e; })); }
+async function idbPhotoSet(key, val){
+  try{
+    const db = await photoDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(PHOTO_STORE, 'readwrite');
+      tx.objectStore(PHOTO_STORE).put(val, key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error);
+    });
+  }catch(_){ return false; }
+}
+async function idbPhotoGet(key){
+  try{
+    const db = await photoDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(PHOTO_STORE, 'readonly');
+      const req = tx.objectStore(PHOTO_STORE).get(key);
+      req.onsuccess = () => resolve(req.result || '');
+      req.onerror = () => reject(req.error);
+    });
+  }catch(_){ return ''; }
+}
+async function idbPhotoDel(key){
+  try{
+    const db = await photoDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(PHOTO_STORE, 'readwrite');
+      tx.objectStore(PHOTO_STORE).delete(key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error);
+    });
+  }catch(_){ return false; }
+}
+function memberPhotoId(key, kind){ return 'member:' + key + ':' + kind; }
+function isDataImage(v){ return typeof v === 'string' && v.startsWith('data:image'); }
+async function hydrateMemberPhotos(){
+  const members = Array.isArray(DB.members) ? DB.members : [];
+  let changed = false;
+  for (const m of members){
+    const key = m.key || (typeof memberKeyFromRec === 'function' ? memberKeyFromRec(m) : '');
+    if (!key) continue;
+    if (isDataImage(m.photo)){
+      const ok = await idbPhotoSet(memberPhotoId(key,'photo'), m.photo);
+      if (ok){ m.photoIdb = 1; changed = true; }
+    } else if (!isDataImage(m.photo) && m.photoIdb){
+      const v = await idbPhotoGet(memberPhotoId(key,'photo'));
+      if (v) { m.photo = v; }
+    }
+    if (isDataImage(m.cardPhoto)){
+      const ok = await idbPhotoSet(memberPhotoId(key,'cardPhoto'), m.cardPhoto);
+      if (ok){ m.cardPhotoIdb = 1; changed = true; }
+    } else if (!isDataImage(m.cardPhoto) && m.cardPhotoIdb){
+      const v = await idbPhotoGet(memberPhotoId(key,'cardPhoto'));
+      if (v) { m.cardPhoto = v; }
+    }
+  }
+  if (changed){
+    try { flushDB(); } catch(_){}
+  }
+  try { if (typeof render === 'function' && document.getElementById('appScreen') && !document.getElementById('appScreen').classList.contains('hidden')) render(); } catch(_){}
+}
+
 let _saveTimer = null;
 function flushDB(){
   if (_saveTimer){ clearTimeout(_saveTimer); _saveTimer = null; }
-  try{ localStorage.setItem(STORE_KEY, JSON.stringify(DB)); }
+  try{
+    const json = JSON.stringify(DB, (k, v) => {
+      // Strip large data images from localStorage only when safely stored in IndexedDB
+      if ((k === 'photo' || k === 'cardPhoto') && isDataImage(v)) {
+        const parent = this;
+        const flag = k === 'photo' ? parent && parent.photoIdb : parent && parent.cardPhotoIdb;
+        return flag ? '' : v;
+      }
+      return v;
+    });
+    localStorage.setItem(STORE_KEY, json);
+  }
   catch(e){ try{ toast('تعذر حفظ البيانات محليًا', 'err'); }catch(_){} }
 }
 function saveDB(opts){
@@ -3358,16 +3448,26 @@ function openMemberProfileModal(key){
       const ph = $('#mpPhone').value.trim();
       const k = key || (normName(nm).toLowerCase() + '|' + normPhone(ph));
       let photo = p.photo || '';
+      let photoIdb = p.photoIdb || 0;
       const file = $('#mpPhoto').files && $('#mpPhoto').files[0];
       if (file){
         photo = await readImageFile(file, 1200, 0.78);
+        photoIdb = 1;
+        try { await idbPhotoSet(memberPhotoId(k,'photo'), photo); } catch(_){}
       }
       let nextCardPhoto = p.cardPhoto || '';
+      let cardPhotoIdb = p.cardPhotoIdb || 0;
       const removeCardPhoto = $('#mpRemoveCardPhoto');
-      if (removeCardPhoto && removeCardPhoto.checked) nextCardPhoto = '';
+      if (removeCardPhoto && removeCardPhoto.checked) {
+        nextCardPhoto = '';
+        cardPhotoIdb = 0;
+        try { await idbPhotoDel(memberPhotoId(k,'cardPhoto')); } catch(_){}
+      }
       const cardFile = $('#mpCardPhoto').files && $('#mpCardPhoto').files[0];
       if (cardFile){
         nextCardPhoto = await readImageFile(cardFile, 1600, 0.8);
+        cardPhotoIdb = 1;
+        try { await idbPhotoSet(memberPhotoId(k,'cardPhoto'), nextCardPhoto); } catch(_){}
       }
       const rec = {
         id: p.id || nextSeq('member'),
@@ -3383,7 +3483,9 @@ function openMemberProfileModal(key){
         notes: $('#mpNotes').value.trim(),
         sessionBalance: ($('#mpSessionBalance').value === '' ? '' : Math.max(0, Math.round(Number($('#mpSessionBalance').value)||0))),
         photo,
+        photoIdb: photoIdb ? 1 : 0,
         cardPhoto: nextCardPhoto,
+        cardPhotoIdb: cardPhotoIdb ? 1 : 0,
         createdAt: p.createdAt || new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
@@ -5173,6 +5275,7 @@ const deferBoot = (fn, ms) => {
   else setTimeout(run, ms);
 };
 deferBoot(() => { if (typeof tryLocalSeed === 'function') tryLocalSeed(); }, 1500);
+deferBoot(() => { if (typeof hydrateMemberPhotos === 'function') hydrateMemberPhotos(); }, 1800);
 deferBoot(() => { if (typeof cloudInit === 'function') cloudInit(); }, 2500);
 
 init();
