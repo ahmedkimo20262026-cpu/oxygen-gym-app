@@ -1042,6 +1042,7 @@ PAGES.dashboard = function(){
     try {
       const ctxSales = document.getElementById('salesChartCanvas');
       if (ctxSales && window.Chart) {
+        if (Chart.getChart) { const old = Chart.getChart(ctxSales); if (old) old.destroy(); }
         new Chart(ctxSales, {
           type: 'bar',
           data: {
@@ -1053,6 +1054,7 @@ PAGES.dashboard = function(){
       }
       const ctxExp = document.getElementById('expChartCanvas');
       if (ctxExp && window.Chart) {
+        if (Chart.getChart) { const old = Chart.getChart(ctxExp); if (old) old.destroy(); }
         new Chart(ctxExp, {
           type: 'line',
           data: {
@@ -1064,6 +1066,7 @@ PAGES.dashboard = function(){
       }
       const ctxPay = document.getElementById('payChartCanvas');
       if (ctxPay && window.Chart) {
+        if (Chart.getChart) { const old = Chart.getChart(ctxPay); if (old) old.destroy(); }
         new Chart(ctxPay, {
           type: 'doughnut',
           data: {
@@ -1075,6 +1078,7 @@ PAGES.dashboard = function(){
       }
       const ctxPeak = document.getElementById('peakChartCanvas');
       if (ctxPeak && window.Chart) {
+        if (Chart.getChart) { const old = Chart.getChart(ctxPeak); if (old) old.destroy(); }
         new Chart(ctxPeak, {
           type: 'line',
           data: {
